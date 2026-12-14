@@ -37,6 +37,7 @@ async function productivity(c){
  const a=el('article',null,c),all={id:'',name:'Todos'};
  const emp=select(a,'Funcionário',[all,...emps]),svc=select(a,'Serviço',[all,...svcs]),from=field(a,'De','date'),to=field(a,'Até','date');
  from.required=to.required=false;
+ const mode=select(a,'Tipo de relatório',[{id:'employee',name:'Por funcionário'},{id:'service',name:'Por serviço'},{id:'detail',name:'Atividades detalhadas'},{id:'cost',name:'Custos de produção'}]);mode.value='employee';
  const notice=el('p',null,c);notice.setAttribute('role','status');notice.style.fontWeight='bold';notice.style.color='#17643b';
  const audit=el('details',null,c);el('summary','Histórico de correções e cancelamentos',audit);
  const auditOut=el('div',null,audit);
@@ -56,20 +57,23 @@ async function productivity(c){
   const rows=[];for(let offset=0;;offset+=100){const batch=await api(q+'&limit=100&offset='+offset);rows.push(...batch);if(batch.length<100)break}
   out.replaceChildren();el('p',rows.length+' atividade(s) finalizada(s) — período pela data de finalização (Brasília)',out);
   const groups=new Map(),byEmployee=new Map(),byService=new Map();
-  const fresh=()=>({n:0,seconds:0,qty:0,target:0,eligibleQty:0,cost:0,pos:0,neg:0});
+  const fresh=()=>({n:0,seconds:0,qty:0,target:0,eligibleQty:0,weighted:0,eligibleSeconds:0,services:new Set(),cost:0,pos:0,neg:0});
   const total=fresh();let missing=0;
-  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=Number(r.target_quantity),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;if(Number(r.target_per_hour)>0)a.eligibleQty+=qty;a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
+  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=Number(r.target_quantity),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;a.services.add(s.service_id);if(Number(r.target_per_hour)>0&&t>0){a.eligibleQty+=qty;a.weighted+=qty/t*Number(r.effective_seconds);a.eligibleSeconds+=Number(r.effective_seconds);}a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
   function group(map,key,name,s,r){if(!map.has(key))map.set(key,{name,...fresh()});add(map.get(key),s,r)}
   for(const s of rows){const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;if(!r||[r.effective_seconds,r.bonus_amount,r.target_per_hour,r.hourly_cost,s.quantity].some(v=>v==null||!Number.isFinite(Number(v)))){missing++;continue}add(total,s,r);const en=emps.find(e=>e.id===s.employee_id)?.name||'Funcionário',sn=svcs.find(e=>e.id===s.service_id)?.name||'Serviço';group(byEmployee,s.employee_id,en,s,r);group(byService,s.service_id,sn,s,r);group(groups,s.employee_id+'|'+s.service_id,en+' — '+sn,s,r)}
-  const summary=el('article',null,out);el('h3','Resumo consolidado do período',summary);
-  if(missing)el('p','Atenção: '+missing+' atividade(s) sem resultado válido, excluídas dos totais.',summary);
-  const duration=n=>{const sec=Math.floor(n);return [Math.floor(sec/3600),Math.floor(sec%3600/60),sec%60].map(x=>String(x).padStart(2,'0')).join(':')};
-  const metrics=a=>[String(a.n),duration(a.seconds),fmt(a.qty,0),fmt(a.target,0),a.target>0?fmt(a.eligibleQty/a.target*100)+'%':'—',money(a.cost),money(a.pos/100),money(a.neg/100),money((a.pos+a.neg)/100)];
-  const labels=['Atividades','Tempo efetivo','Produzido','Meta proporcional','Produtividade','Custo estimado','Bônus positivos','Compensações negativas','Saldo de bônus'];
-  metrics(total).forEach((v,i)=>{const p=el('p',null,summary);el('strong',labels[i]+': ',p);p.append(v)});
-  el('p','Saldo informativo dos registros filtrados; não representa valor a pagar nem desconto salarial.',summary);
-  for(const [heading,map] of [['Por funcionário',byEmployee],['Por serviço',byService],['Por funcionário e serviço',groups]]){const section=el('article',null,out);el('h3',heading,section);const wrap=el('div',null,section);wrap.style.overflowX='auto';const table=el('table',null,wrap);table.style.width='100%';const head=el('tr',null,el('thead',null,table));for(const label of ['Nome',...labels]){const th=el('th',label,head);th.style.padding='8px';th.style.textAlign='left'}const body=el('tbody',null,table);for(const a of map.values()){const tr=el('tr',null,body);for(const v of [a.name,...metrics(a)]){const td=el('td',v,tr);td.style.padding='8px';td.style.borderTop='1px solid #ddd'}}}
-  const history=el('details',null,out);el('summary','Ver histórico detalhado ('+rows.length+' atividades)',history);
+  if(missing)el('p','Atenção: '+missing+' atividade(s) sem resultado válido, excluídas dos totais.',out);
+  const duration=n=>{const sec=Math.floor(n);return Math.floor(sec/3600)+'h '+Math.floor(sec%3600/60)+'min '+sec%60+'s'};
+  const tone=n=>n>0?'#16834a':n<0?'#dc4545':'inherit';
+  function tile(parent,label,value,color){const b=el('div',null,parent);b.style.cssText='padding:12px;border:1px solid #8885;border-radius:10px;min-width:0';el('small',label,b);const v=el('div',value,b);v.style.cssText='font-size:1.3rem;font-weight:700;margin-top:5px;color:'+(color||'inherit');}
+  function grid(parent){const g=el('div',null,parent);g.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:12px 0';return g}
+  function bar(parent,label,n,max){const p=el('p',null,parent);p.style.display='flex';p.style.justifyContent='space-between';el('span',label,p);el('strong',money(n/100),p).style.color=tone(n);const track=el('div',null,parent);track.style.cssText='height:9px;background:#8883;border-radius:8px;overflow:hidden';const fill=el('div',null,track);fill.style.cssText='height:100%;background:'+tone(n)+';width:'+(max?Math.abs(n)/max*100:0)+'%';}
+  function report(a,parent){const b=el('article',null,parent);el('h3',a.name,b);el('p',a.n+' atividades finalizadas · '+a.services.size+' serviço(s) · '+duration(a.seconds)+' trabalhadas (sem pausas)',b);const g=grid(b);if(a.services.size===1){tile(g,'Meta de produção (peças)',fmt(a.target,0));tile(g,'Produção realizada (peças)',fmt(a.qty,0));tile(g,'Diferença da meta', (a.qty-a.target>0?'+':'')+fmt(a.qty-a.target,0),tone(a.qty-a.target));}const pct=a.eligibleSeconds?a.weighted/a.eligibleSeconds*100:null;tile(g,'Produtividade ponderada',pct===null?'—':fmt(pct)+'%',pct===null?'inherit':tone(pct-100));if(a.eligibleSeconds<a.seconds)el('small','Tempo sem meta proporcional positiva não entra no índice de produtividade.',b);const max=Math.max(a.pos,-a.neg);bar(b,'Bonificações positivas',a.pos,max);bar(b,'Compensações negativas',a.neg,max);const net=a.pos+a.neg;const f=grid(b);tile(f,'Saldo de bonificação',money(net/100),tone(net));if(mode.value==='employee'&&parent===out)tile(f,'Bonificação a pagar (prévia)',money(Math.max(0,net)/100),tone(Math.max(0,net)));return b}
+  if(!rows.length)el('p','Nenhuma atividade no período selecionado.',out);
+  if(mode.value==='employee'){for(const [id,a] of byEmployee){const b=report(a,out);const d=el('details',null,b);el('summary','Desempenho por serviço',d);for(const [key,g] of groups)if(key.startsWith(id+'|'))report(g,d)}el('p','Prévia apenas dos filtros selecionados; o pagamento depende do fechamento mensal completo.',out)}
+  if(mode.value==='service')for(const a of byService.values())report(a,out);
+  if(mode.value==='cost'){for(const a of byService.values()){const b=el('article',null,out);el('h3',a.name,b);const g=grid(b);tile(g,'Horas trabalhadas',duration(a.seconds));tile(g,'Custo estimado',money(a.cost));tile(g,'Custo por peça',a.qty?money(a.cost/a.qty,4):'—');}}
+  const history=el('details',null,out);el('summary','Ver histórico detalhado ('+rows.length+' atividades)',history);history.open=mode.value==='detail';
   for(const s of rows){
    const b=el('article',null,history);el('h3',(emps.find(e=>e.id===s.employee_id)?.name||'Funcionário')+' — '+(svcs.find(e=>e.id===s.service_id)?.name||'Serviço'),b);
    el('p','Início: '+date(s.started_at)+' | Fim: '+date(s.finished_at),b);
@@ -87,7 +91,7 @@ async function productivity(c){
    for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
   }
  }
- button(a,'Consultar resultados',load);await load();
+ mode.onchange=()=>run(load);button(a,'Consultar resultados',load);await load();
 }
 
 async function employees(c){
