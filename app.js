@@ -53,13 +53,13 @@ async function productivity(c){
   const groups=new Map(),byEmployee=new Map(),byService=new Map();
   const fresh=()=>({n:0,seconds:0,qty:0,target:0,eligibleQty:0,cost:0,pos:0,neg:0});
   const total=fresh();let missing=0;
-  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=h*Number(r.target_per_hour),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;if(t>0)a.eligibleQty+=qty;a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
+  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=Number(r.target_quantity),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;if(Number(r.target_per_hour)>0)a.eligibleQty+=qty;a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
   function group(map,key,name,s,r){if(!map.has(key))map.set(key,{name,...fresh()});add(map.get(key),s,r)}
   for(const s of rows){const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;if(!r||[r.effective_seconds,r.bonus_amount,r.target_per_hour,r.hourly_cost,s.quantity].some(v=>v==null||!Number.isFinite(Number(v)))){missing++;continue}add(total,s,r);const en=emps.find(e=>e.id===s.employee_id)?.name||'Funcionário',sn=svcs.find(e=>e.id===s.service_id)?.name||'Serviço';group(byEmployee,s.employee_id,en,s,r);group(byService,s.service_id,sn,s,r);group(groups,s.employee_id+'|'+s.service_id,en+' — '+sn,s,r)}
   const summary=el('article',null,out);el('h3','Resumo consolidado do período',summary);
   if(missing)el('p','Atenção: '+missing+' atividade(s) sem resultado válido, excluídas dos totais.',summary);
   const duration=n=>{const sec=Math.floor(n);return [Math.floor(sec/3600),Math.floor(sec%3600/60),sec%60].map(x=>String(x).padStart(2,'0')).join(':')};
-  const metrics=a=>[String(a.n),duration(a.seconds),fmt(a.qty,0),fmt(a.target),a.target>0?fmt(a.eligibleQty/a.target*100)+'%':'—',money(a.cost),money(a.pos/100),money(a.neg/100),money((a.pos+a.neg)/100)];
+  const metrics=a=>[String(a.n),duration(a.seconds),fmt(a.qty,0),fmt(a.target,0),a.target>0?fmt(a.eligibleQty/a.target*100)+'%':'—',money(a.cost),money(a.pos/100),money(a.neg/100),money((a.pos+a.neg)/100)];
   const labels=['Atividades','Tempo efetivo','Produzido','Meta proporcional','Produtividade','Custo estimado','Bônus positivos','Compensações negativas','Saldo de bônus'];
   metrics(total).forEach((v,i)=>{const p=el('p',null,summary);el('strong',labels[i]+': ',p);p.append(v)});
   el('p','Saldo informativo dos registros filtrados; não representa valor a pagar nem desconto salarial.',summary);
@@ -70,10 +70,10 @@ async function productivity(c){
    el('p','Início: '+date(s.started_at)+' | Fim: '+date(s.finished_at),b);
    const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;
    if(!r||r.effective_seconds==null||r.bonus_amount==null){el('p','Resultado indisponível; confira o registro.',b);continue}
-   const h=Number(r.effective_seconds)/3600,qty=Number(s.quantity),target=h*Number(r.target_per_hour),cost=h*Number(r.hourly_cost),diff=qty-target;
+   const h=Number(r.effective_seconds)/3600,qty=Number(s.quantity),target=Number(r.target_quantity),cost=h*Number(r.hourly_cost),diff=qty-target;
    const seconds=Math.floor(Number(r.effective_seconds));
    const duration=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':');
-   for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
+   for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
   }
  }
  button(a,'Consultar resultados',load);await load();
