@@ -19,7 +19,7 @@ async function certificate(path,file){
 }
 function save(s){session={...s,expires_at:Math.floor(Date.now()/1000)+s.expires_in};sessionStorage.setItem('patriarca-session',JSON.stringify(session))}
 function clear(){session=null;role=null;timers=[];sessionStorage.removeItem('patriarca-session');$('app').hidden=true;$('login').hidden=false;$('content').replaceChildren()}
-async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
+async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Produtividade',()=>show('productivity'));button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
 function button(parent,label,fn){const b=el('button',label,parent);b.type='button';b.onclick=()=>run(fn);return b}
 async function run(fn){if(busy)return;busy=true;message();try{await fn()}catch(e){message(e.message)}finally{busy=false}}
 $('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const f=new FormData(e.target);try{save(await request('/auth/v1/token?grant_type=password','POST',{email:f.get('email'),password:f.get('password')},null));await enter();e.target.reset()}catch(err){clear();throw err}})};
@@ -27,9 +27,43 @@ $('logout').onclick=()=>run(async()=>{try{await request('/auth/v1/logout','POST'
 function field(parent,label,type='text',value='',step){const l=el('label',label,parent),i=el('input',null,l);i.type=type;i.value=value;i.required=true;if(step)i.step=step;return i}
 function select(parent,label,rows){const l=el('label',label,parent),s=el('select',null,l);for(const r of rows){const o=el('option',r.name,s);o.value=r.id}return s}
 function number(i,min=0){if(!i.value||!Number.isFinite(Number(i.value))||Number(i.value)<min)throw Error('Confira os valores informados');return Number(i.value)}
-async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='employees')await employees(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
+async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='productivity')await productivity(c);if(v==='employees')await employees(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
 async function production(c){el('h2','Produção',c);const [emps,svcs,ss]=await Promise.all([api('employees?select=id,name,active&active=eq.true&order=name'),api('services?select=id,name,active&active=eq.true&order=name'),api('production_sessions?select=id,employee_id,service_id,status,production_intervals(started_at,ended_at)&status=in.(running,paused)&order=started_at')]);const a=el('article',null,c);const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);const start=button(a,'Iniciar atividade',async()=>{await api('rpc/timer_action','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value});await show(view)});start.disabled=!emps.length||!svcs.length;button(c,'Atualizar atividades',()=>show(view));for(const s of ss){const box=el('article',null,c);el('h3',(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(svcs.find(x=>x.id===s.service_id)?.name||'Serviço inativo'),box);el('small',s.status==='running'?'Em produção':'Pausado',box);const clock=el('div','',box);clock.className='timer';timers.push({clock,intervals:s.production_intervals||[]});const act=async(action,qty)=>{await api('rpc/timer_action','POST',{p_action:action,p_session:s.id,...(qty===undefined?{}:{p_quantity:qty})});await show(view)};button(box,s.status==='running'?'Pausar':'Retomar',()=>act(s.status==='running'?'pause':'resume'));const qty=field(box,'Quantidade produzida','number','','1');qty.min='0';button(box,'Finalizar',async()=>{const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');if(confirm('Finalizar esta atividade com '+q+' peças?'))await act('finish',q)})}tick()}
 function tick(){for(const t of timers){let n=Math.max(0,Math.floor(t.intervals.reduce((sum,i)=>sum+Math.max(0,(i.ended_at?Date.parse(i.ended_at):Date.now())-Date.parse(i.started_at)),0)/1000));t.clock.textContent=[Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')}}setInterval(tick,1000);
+
+async function productivity(c){
+ el('h2','Produtividade — histórico',c);
+ const [emps,svcs]=await Promise.all([api('employees?select=id,name&order=name'),api('services?select=id,name&order=name')]);
+ const a=el('article',null,c),all={id:'',name:'Todos'};
+ const emp=select(a,'Funcionário',[all,...emps]),svc=select(a,'Serviço',[all,...svcs]),from=field(a,'De','date'),to=field(a,'Até','date');
+ from.required=to.required=false;
+ const out=el('section',null,c);
+ const fmt=(n,d=2)=>Number(n).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
+ const money=(n,d=2)=>'R$ '+fmt(n,d);
+ const date=n=>new Date(n).toLocaleString('pt-BR',{timeZone:'America/Fortaleza'});
+ async function load(){
+  if(from.value&&to.value&&from.value>to.value)throw Error('Confira o período');
+  let q='production_sessions?select=id,employee_id,service_id,started_at,finished_at,quantity,production_results(target_per_hour,hourly_cost,bonus_positive,bonus_negative,effective_seconds,target_quantity,bonus_amount)&status=eq.finished&order=finished_at.desc,id.desc';
+  if(emp.value)q+='&employee_id=eq.'+encodeURIComponent(emp.value);
+  if(svc.value)q+='&service_id=eq.'+encodeURIComponent(svc.value);
+  if(from.value)q+='&finished_at=gte.'+encodeURIComponent(from.value+'T00:00:00-03:00');
+  if(to.value){const end=new Date(to.value+'T00:00:00Z');end.setUTCDate(end.getUTCDate()+1);q+='&finished_at=lt.'+encodeURIComponent(end.toISOString().slice(0,10)+'T00:00:00-03:00')}
+  const rows=[];for(let offset=0;;offset+=100){const batch=await api(q+'&limit=100&offset='+offset);rows.push(...batch);if(batch.length<100)break}
+  out.replaceChildren();el('p',rows.length+' atividade(s) finalizada(s) — período pela data de finalização (Brasília)',out);
+  for(const s of rows){
+   const b=el('article',null,out);el('h3',(emps.find(e=>e.id===s.employee_id)?.name||'Funcionário')+' — '+(svcs.find(e=>e.id===s.service_id)?.name||'Serviço'),b);
+   el('p','Início: '+date(s.started_at)+' | Fim: '+date(s.finished_at),b);
+   const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;
+   if(!r||r.effective_seconds==null||r.bonus_amount==null){el('p','Resultado indisponível; confira o registro.',b);continue}
+   const h=Number(r.effective_seconds)/3600,qty=Number(s.quantity),target=h*Number(r.target_per_hour),cost=h*Number(r.hourly_cost),diff=qty-target;
+   const seconds=Math.floor(Number(r.effective_seconds));
+   const duration=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':');
+   for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
+  }
+ }
+ button(a,'Consultar resultados',load);await load();
+}
+
 async function employees(c){
 el('h2','Funcionários',c);
 const rows=await api('employees?select=id,name,active,employee_details(admitted_on,terminated_on,salary),salary_history(effective_on,salary)&order=name');
