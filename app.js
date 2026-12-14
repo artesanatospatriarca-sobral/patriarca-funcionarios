@@ -43,7 +43,7 @@ async function productivity(c){
  const date=n=>new Date(n).toLocaleString('pt-BR',{timeZone:'America/Fortaleza'});
  async function load(){
   if(from.value&&to.value&&from.value>to.value)throw Error('Confira o período');
-  let q='production_sessions?select=id,employee_id,service_id,started_at,finished_at,quantity,production_results(target_per_hour,hourly_cost,bonus_positive,bonus_negative,effective_seconds,target_quantity,bonus_amount)&status=eq.finished&order=finished_at.desc,id.desc';
+  let q='production_sessions?select=id,employee_id,service_id,started_at,finished_at,quantity,production_results(target_per_hour,hourly_cost,bonus_positive,bonus_negative,effective_seconds,target_quantity,bonus_amount)&status=eq.finished&cancelled_at=is.null&order=finished_at.desc,id.desc';
   if(emp.value)q+='&employee_id=eq.'+encodeURIComponent(emp.value);
   if(svc.value)q+='&service_id=eq.'+encodeURIComponent(svc.value);
   if(from.value)q+='&finished_at=gte.'+encodeURIComponent(from.value+'T00:00:00-03:00');
@@ -71,6 +71,11 @@ async function productivity(c){
    const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;
    if(!r||r.effective_seconds==null||r.bonus_amount==null){el('p','Resultado indisponível; confira o registro.',b);continue}
    const h=Number(r.effective_seconds)/3600,qty=Number(s.quantity),target=Number(r.target_quantity),cost=h*Number(r.hourly_cost),diff=qty-target;
+   const edit=el('details',null,b);el('summary','Corrigir ou cancelar atividade',edit);
+   const newQty=field(edit,'Quantidade correta','number',String(s.quantity),'1');newQty.min='0';
+   const reason=field(edit,'Justificativa');
+   async function adjust(action){const why=reason.value.trim();if(!why)throw Error('Informe a justificativa');const n=Number(newQty.value);if(action==='correct'&&(!newQty.value||!Number.isInteger(n)||n<0))throw Error('Informe uma quantidade inteira');if(!confirm(action==='cancel'?'Cancelar esta atividade?':'Confirmar correção?'))return;await api('rpc/adjust_production','POST',{p_session:s.id,p_action:action,p_quantity:action==='correct'?n:null,p_reason:why});await load()}
+   button(edit,'Salvar correção',()=>adjust('correct'));button(edit,'Cancelar atividade',()=>adjust('cancel'));
    const seconds=Math.floor(Number(r.effective_seconds));
    const duration=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':');
    for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
