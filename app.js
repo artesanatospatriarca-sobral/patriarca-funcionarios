@@ -205,18 +205,24 @@ async function economic(c){
    const cash=n=>n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
    const card=el('article',null,out);
    el('h3',people.find(e=>e.id===id).name+' · '+[first,last].map(d=>d.split('-').reverse().join('/')).join(' a '),card);
-   el('strong',(full?'Resultado estimado: ':'Resultado antes dos bônus: ')+cash(result),card).style.color=result<0?'#b91c1c':'#16714c';
+   const pct=n=>standard?fmt(100*n/standard)+'%':'—';
    if(!hours)el('p','Sem horas de produção finalizadas neste período.',card);
+   if(!hours&&!paid)return;
+   const headline=el('strong','Diferença de custo'+(full?'':' antes dos bônus')+': '+(result>0?'+':'')+cash(result),card);
+   headline.style.color=result<0?'#b91c1c':result>0?'#16714c':'inherit';
+   headline.style.fontSize='1.25rem';
+   const conclusion=result===0?'O custo ficou dentro do padrão.':
+     'O custo ficou '+cash(Math.abs(result))+(result>0?' abaixo':' acima')+' do padrão para a produção realizada.';
+   el('p',conclusion+(standard?' Para cobrir o custo, a produtividade necessária é de '+pct(labor+paid)+'.':''),card);
    for(const [key,val] of [
-     ['Horas efetivas',fmt(hours)+' h'],
-     ['Custo individual por hora (168 h/mês)',cash(rate)],
-     ['Custo padrão médio por hora',hours?cash(standard/hours):'—'],
-     ['Valor padrão da produção',cash(value)],
-     ['Custo das horas efetivas',cash(labor)],
-     ['Bonificações do mês',full?cash(paid):'Fora do cálculo parcial'],
-     ['Produtividade em valor',standard?fmt(100*value/standard)+'%':'—'],
-     [full?'Produtividade necessária para cobrir horas e bônus':'Produtividade necessária para cobrir as horas',standard?fmt(100*(labor+paid)/standard)+'%':'—']
+     ['Produtividade alcançada',pct(value)],
+     ['Horas de produção',fmt(hours)+' h'],
+     ['Custo padrão por hora',hours?cash(standard/hours):'—'],
+     ['Custo individual por hora',cash(rate)],
+     ['Valor equivalente da produção',cash(value)],
+     ['Custo das horas trabalhadas',cash(labor)],
+     ['Bonificações pagas',full?cash(paid):'Fora do cálculo parcial']
    ]){const p=el('p',null,card);el('strong',key+': ',p);p.append(val)}
-   el('small','Cada serviço vale a quantidade produzida dividida pela meta por hora, multiplicada pelo custo padrão da época. Só entram as horas registradas na produção. Apenas o mês completo desconta bônus pagos, inclusive antecipados. Não representa lucro contábil.',card);
+   el('small','Só entram as horas registradas na produção. O custo individual por hora usa a referência de 168 horas mensais.',card);
  });
 }
