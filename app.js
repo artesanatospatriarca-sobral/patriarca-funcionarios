@@ -50,8 +50,23 @@ async function productivity(c){
   if(to.value){const end=new Date(to.value+'T00:00:00Z');end.setUTCDate(end.getUTCDate()+1);q+='&finished_at=lt.'+encodeURIComponent(end.toISOString().slice(0,10)+'T00:00:00-03:00')}
   const rows=[];for(let offset=0;;offset+=100){const batch=await api(q+'&limit=100&offset='+offset);rows.push(...batch);if(batch.length<100)break}
   out.replaceChildren();el('p',rows.length+' atividade(s) finalizada(s) — período pela data de finalização (Brasília)',out);
+  const groups=new Map(),byEmployee=new Map(),byService=new Map();
+  const fresh=()=>({n:0,seconds:0,qty:0,target:0,eligibleQty:0,cost:0,pos:0,neg:0});
+  const total=fresh();let missing=0;
+  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=h*Number(r.target_per_hour),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;if(t>0)a.eligibleQty+=qty;a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
+  function group(map,key,name,s,r){if(!map.has(key))map.set(key,{name,...fresh()});add(map.get(key),s,r)}
+  for(const s of rows){const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;if(!r||[r.effective_seconds,r.bonus_amount,r.target_per_hour,r.hourly_cost,s.quantity].some(v=>v==null||!Number.isFinite(Number(v)))){missing++;continue}add(total,s,r);const en=emps.find(e=>e.id===s.employee_id)?.name||'Funcionário',sn=svcs.find(e=>e.id===s.service_id)?.name||'Serviço';group(byEmployee,s.employee_id,en,s,r);group(byService,s.service_id,sn,s,r);group(groups,s.employee_id+'|'+s.service_id,en+' — '+sn,s,r)}
+  const summary=el('article',null,out);el('h3','Resumo consolidado do período',summary);
+  if(missing)el('p','Atenção: '+missing+' atividade(s) sem resultado válido, excluídas dos totais.',summary);
+  const duration=n=>{const sec=Math.floor(n);return [Math.floor(sec/3600),Math.floor(sec%3600/60),sec%60].map(x=>String(x).padStart(2,'0')).join(':')};
+  const metrics=a=>[String(a.n),duration(a.seconds),fmt(a.qty,0),fmt(a.target),a.target>0?fmt(a.eligibleQty/a.target*100)+'%':'—',money(a.cost),money(a.pos/100),money(a.neg/100),money((a.pos+a.neg)/100)];
+  const labels=['Atividades','Tempo efetivo','Produzido','Meta proporcional','Produtividade','Custo estimado','Bônus positivos','Compensações negativas','Saldo de bônus'];
+  metrics(total).forEach((v,i)=>{const p=el('p',null,summary);el('strong',labels[i]+': ',p);p.append(v)});
+  el('p','Saldo informativo dos registros filtrados; não representa valor a pagar nem desconto salarial.',summary);
+  for(const [heading,map] of [['Por funcionário',byEmployee],['Por serviço',byService],['Por funcionário e serviço',groups]]){const section=el('article',null,out);el('h3',heading,section);const wrap=el('div',null,section);wrap.style.overflowX='auto';const table=el('table',null,wrap);table.style.width='100%';const head=el('tr',null,el('thead',null,table));for(const label of ['Nome',...labels]){const th=el('th',label,head);th.style.padding='8px';th.style.textAlign='left'}const body=el('tbody',null,table);for(const a of map.values()){const tr=el('tr',null,body);for(const v of [a.name,...metrics(a)]){const td=el('td',v,tr);td.style.padding='8px';td.style.borderTop='1px solid #ddd'}}}
+  const history=el('details',null,out);el('summary','Ver histórico detalhado ('+rows.length+' atividades)',history);
   for(const s of rows){
-   const b=el('article',null,out);el('h3',(emps.find(e=>e.id===s.employee_id)?.name||'Funcionário')+' — '+(svcs.find(e=>e.id===s.service_id)?.name||'Serviço'),b);
+   const b=el('article',null,history);el('h3',(emps.find(e=>e.id===s.employee_id)?.name||'Funcionário')+' — '+(svcs.find(e=>e.id===s.service_id)?.name||'Serviço'),b);
    el('p','Início: '+date(s.started_at)+' | Fim: '+date(s.finished_at),b);
    const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;
    if(!r||r.effective_seconds==null||r.bonus_amount==null){el('p','Resultado indisponível; confira o registro.',b);continue}
