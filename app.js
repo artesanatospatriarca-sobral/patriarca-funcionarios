@@ -154,25 +154,38 @@ async function economic(c){
  const people=await api('employees?select=id,name,active&order=name');
  const who=select(controls,'Funcionário',[{id:'',name:'Selecione'},...people.map(e=>({...e,name:e.name+(e.active?'':' (inativo)')}))]);
  const month=field(controls,'Mês de produção','month',new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Fortaleza'}).format(new Date()).slice(0,7));
+ const from=field(controls,'Data inicial','date');
+ const to=field(controls,'Data final','date');
+ function resetPeriod(){
+   const first=month.value?month.value+'-01':'';
+   const last=first?new Date(Date.parse(first+'T00:00:00Z')+31*86400000):null;
+   if(last)last.setUTCDate(0);
+   from.min=to.min=from.value=first;
+   from.max=to.max=to.value=last?last.toISOString().slice(0,10):'';
+ }
+ resetPeriod();
+ el('small','Escolha os dias dentro do mês. A consulta inclui a data final e considera a data de conclusão de cada atividade. Em períodos parciais, o resultado é anterior aos bônus mensais.',controls);
  const cost=field(controls,'Custo mensal estimado com encargos (R$)','number','','0.01');
  const out=el('section',null,c);
  let version=0;
- for(const i of [who,month,cost])i.oninput=()=>{version++;out.replaceChildren();if(i===who)cost.value=''};
+ for(const i of [who,month,from,to,cost])i.oninput=()=>{version++;out.replaceChildren();if(i===month)resetPeriod();if(i===who)cost.value=''};
  button(controls,'Calcular resultado',async()=>{
    out.replaceChildren();
    const token=++version,id=who.value,start=month.value+'-01',monthlyCost=number(cost,0.01);
    if(!id||!month.value)throw Error('Informe funcionário e mês.');
-   const end=new Date(start+'T00:00:00Z');
-   end.setUTCMonth(end.getUTCMonth()+1);
+   const first=from.value,last=to.value;
+   if(!first||!last||first>last||first<start||last>to.max)throw Error('Selecione datas em ordem dentro do mês escolhido.');
+   const full=first===start&&last===to.max;
+   const end=new Date(Date.parse(last+'T00:00:00Z')+86400000);
    const filter='&month=eq.'+start+'&employee_id=eq.'+id;
-   const [early,closing,balances]=await Promise.all([
+   const [early,closing,balances]=full?await Promise.all([
      api('early_bonus_payments?select=payable'+filter),
      api('monthly_closings?select=status&month=eq.'+start),
      api('monthly_balances?select=payable,spontaneous,early_paid'+filter)
-   ]);
+   ]):[[],[],[]];
    const b=balances[0];
    const paid=early.length?Number(early[0].payable):closing[0]?.status==='paid'&&b?Number(b.payable)+Number(b.spontaneous):0;
-   const q='production_sessions?select=id,quantity,production_results(effective_seconds,hourly_cost,target_per_hour)&employee_id=eq.'+id+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+start+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
+   const q='production_sessions?select=id,quantity,production_results(effective_seconds,hourly_cost,target_per_hour)&employee_id=eq.'+id+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+first+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
    let hours=0,standard=0,value=0;
    for(let offset=0;;offset+=100){
      const rows=await api(q+'&offset='+offset);
@@ -191,19 +204,19 @@ async function economic(c){
    const fmt=n=>n.toLocaleString('pt-BR',{maximumFractionDigits:2});
    const cash=n=>n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
    const card=el('article',null,out);
-   el('h3',people.find(e=>e.id===id).name+' · '+month.value,card);
-   el('strong','Resultado estimado: '+cash(result),card).style.color=result<0?'#b91c1c':'#16714c';
-   if(!hours)el('p','Sem horas de produção finalizadas neste mês.',card);
+   el('h3',people.find(e=>e.id===id).name+' · '+[first,last].map(d=>d.split('-').reverse().join('/')).join(' a '),card);
+   el('strong',(full?'Resultado estimado: ':'Resultado antes dos bônus: ')+cash(result),card).style.color=result<0?'#b91c1c':'#16714c';
+   if(!hours)el('p','Sem horas de produção finalizadas neste período.',card);
    for(const [key,val] of [
      ['Horas efetivas',fmt(hours)+' h'],
      ['Custo individual por hora (168 h/mês)',cash(rate)],
      ['Custo padrão médio por hora',hours?cash(standard/hours):'—'],
      ['Valor padrão da produção',cash(value)],
      ['Custo das horas efetivas',cash(labor)],
-     ['Bonificações já pagas referentes ao mês',cash(paid)],
+     ['Bonificações do mês',full?cash(paid):'Fora do cálculo parcial'],
      ['Produtividade em valor',standard?fmt(100*value/standard)+'%':'—'],
-     ['Produtividade necessária para cobrir horas e bônus',standard?fmt(100*(labor+paid)/standard)+'%':'—']
+     [full?'Produtividade necessária para cobrir horas e bônus':'Produtividade necessária para cobrir as horas',standard?fmt(100*(labor+paid)/standard)+'%':'—']
    ]){const p=el('p',null,card);el('strong',key+': ',p);p.append(val)}
-   el('small','Cada serviço vale a quantidade produzida dividida pela meta por hora, multiplicada pelo custo padrão da época. O resultado desconta as horas efetivas e os bônus pagos da competência, inclusive antecipados. Não representa lucro contábil.',card);
+   el('small','Cada serviço vale a quantidade produzida dividida pela meta por hora, multiplicada pelo custo padrão da época. Só entram as horas registradas na produção. Apenas o mês completo desconta bônus pagos, inclusive antecipados. Não representa lucro contábil.',card);
  });
 }
