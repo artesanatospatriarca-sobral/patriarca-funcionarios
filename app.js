@@ -37,6 +37,11 @@ async function productivity(c){
  const a=el('article',null,c),all={id:'',name:'Todos'};
  const emp=select(a,'Funcionário',[all,...emps]),svc=select(a,'Serviço',[all,...svcs]),from=field(a,'De','date'),to=field(a,'Até','date');
  from.required=to.required=false;
+ const notice=el('p',null,c);notice.setAttribute('role','status');notice.style.fontWeight='bold';notice.style.color='#17643b';
+ const audit=el('details',null,c);el('summary','Histórico de correções e cancelamentos',audit);
+ const auditOut=el('div',null,audit);
+ async function auditLoad(){auditOut.replaceChildren();try{const logs=await api('audit_log?select=action,details,actor&action=in.(production_correct,production_cancel)&limit=100&order=id.desc');if(!logs.length)el('p','Nenhuma alteração registrada.',auditOut);for(const log of logs){const d=log.details||{},old=d.before_session||{},b=el('article',null,auditOut);el('strong',log.action==='production_cancel'?'CANCELADA':'CORRIGIDA',b).style.color=log.action==='production_cancel'?'#b42318':'#17643b';el('p',(emps.find(e=>e.id===old.employee_id)?.name||'Funcionário')+' — '+(svcs.find(e=>e.id===old.service_id)?.name||'Serviço'),b);el('p',log.action==='production_cancel'?'Quantidade cancelada: '+old.quantity:'Quantidade: '+old.quantity+' → '+d.new_quantity,b);el('p','Justificativa: '+d.reason,b);if(d.at)el('p',date(d.at),b)}}catch(e){el('p','Não foi possível consultar o histórico: '+e.message,auditOut)}}
+ button(audit,'Atualizar histórico',auditLoad);audit.addEventListener('toggle',()=>{if(audit.open)auditLoad()});
  const out=el('section',null,c);
  const fmt=(n,d=2)=>Number(n).toLocaleString('pt-BR',{minimumFractionDigits:d,maximumFractionDigits:d});
  const money=(n,d=2)=>'R$ '+fmt(n,d);
@@ -74,8 +79,9 @@ async function productivity(c){
    const edit=el('details',null,b);el('summary','Corrigir ou cancelar atividade',edit);
    const newQty=field(edit,'Quantidade correta','number',String(s.quantity),'1');newQty.min='0';
    const reason=field(edit,'Justificativa');
-   async function adjust(action){const why=reason.value.trim();if(!why)throw Error('Informe a justificativa');const n=Number(newQty.value);if(action==='correct'&&(!newQty.value||!Number.isInteger(n)||n<0))throw Error('Informe uma quantidade inteira');if(!confirm(action==='cancel'?'Cancelar esta atividade?':'Confirmar correção?'))return;await api('rpc/adjust_production','POST',{p_session:s.id,p_action:action,p_quantity:action==='correct'?n:null,p_reason:why});await load()}
-   button(edit,'Salvar correção',()=>adjust('correct'));button(edit,'Cancelar atividade',()=>adjust('cancel'));
+   async function adjust(action){const why=reason.value.trim();if(!why)throw Error('Informe a justificativa');const n=Number(newQty.value);if(action==='correct'&&(!newQty.value||!Number.isInteger(n)||n<0))throw Error('Informe uma quantidade inteira');if(!confirm(action==='cancel'?'Cancelar esta atividade?':'Confirmar correção?'))return;await api('rpc/adjust_production','POST',{p_session:s.id,p_action:action,p_quantity:action==='correct'?n:null,p_reason:why});notice.textContent=action==='cancel'?'Atividade cancelada com sucesso.':'Correção salva: '+s.quantity+' → '+n+' peças.';await load();audit.open=true;await auditLoad();notice.scrollIntoView({block:'center',behavior:'smooth'})}
+   const saveBtn=button(edit,'Salvar correção',()=>adjust('correct'));saveBtn.style.background='#17643b';saveBtn.style.color='#fff';
+   const cancelBtn=button(edit,'Cancelar atividade',()=>adjust('cancel'));cancelBtn.style.background='#b42318';cancelBtn.style.color='#fff';
    const seconds=Math.floor(Number(r.effective_seconds));
    const duration=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':');
    for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
