@@ -19,7 +19,7 @@ async function certificate(path,file){
 }
 function save(s){session={...s,expires_at:Math.floor(Date.now()/1000)+s.expires_in};sessionStorage.setItem('patriarca-session',JSON.stringify(session))}
 function clear(){session=null;role=null;timers=[];sessionStorage.removeItem('patriarca-session');$('app').hidden=true;$('login').hidden=false;$('content').replaceChildren()}
-async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Produtividade',()=>show('productivity'));button($('nav'),'Bonificações mensais',()=>show('monthly'));button($('nav'),'Relatório econômico',()=>show('economic'));button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Ficha funcional',()=>show('records'));button($('nav'),'Férias',()=>show('vacations'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
+async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(role==='blocked')throw Error('Acesso bloqueado. Procure o administrador.');if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Gestão de usuários',()=>show('users'));button($('nav'),'Visualizar como gestor',previewManager);button($('nav'),'Produtividade',()=>show('productivity'));button($('nav'),'Bonificações mensais',()=>show('monthly'));button($('nav'),'Relatório econômico',()=>show('economic'));button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Ficha funcional',()=>show('records'));button($('nav'),'Férias',()=>show('vacations'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
 function button(parent,label,fn){const b=el('button',label,parent);b.type='button';b.onclick=()=>run(fn);return b}
 async function run(fn){if(busy)return;busy=true;message();try{await fn()}catch(e){message(e.message)}finally{busy=false}}
 $('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const f=new FormData(e.target);try{save(await request('/auth/v1/token?grant_type=password','POST',{email:f.get('email'),password:f.get('password')},null));await enter();e.target.reset()}catch(err){clear();throw err}})};
@@ -27,8 +27,95 @@ $('logout').onclick=()=>run(async()=>{try{await request('/auth/v1/logout','POST'
 function field(parent,label,type='text',value='',step){const l=el('label',label,parent),i=el('input',null,l);i.type=type;i.value=value;i.required=true;if(step)i.step=step;return i}
 function select(parent,label,rows){const l=el('label',label,parent),s=el('select',null,l);for(const r of rows){const o=el('option',r.name,s);o.value=r.id}return s}
 function number(i,min=0){if(!i.value||!Number.isFinite(Number(i.value))||Number(i.value)<min)throw Error('Confira os valores informados');return Number(i.value)}
-async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='productivity')await productivity(c);if(v==='monthly')await monthly(c);if(v==='economic')await economic(c);if(v==='employees')await employees(c);if(v==='records')await recordPage(c);if(v==='vacations')await vacations(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run,openVacations:()=>show('vacations')});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
-async function production(c){el('h2','Produção',c);const [emps,svcs,ss]=await Promise.all([api('employees?select=id,name,active&active=eq.true&order=name'),api('services?select=id,name,active&active=eq.true&order=name'),api('production_sessions?select=id,employee_id,service_id,status,production_intervals(started_at,ended_at)&status=in.(running,paused)&order=started_at')]);const a=el('article',null,c);const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);const start=button(a,'Iniciar atividade',async()=>{await api('rpc/timer_action','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value});await show(view)});start.disabled=!emps.length||!svcs.length;button(c,'Atualizar atividades',()=>show(view));for(const s of ss){const box=el('article',null,c);el('h3',(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(svcs.find(x=>x.id===s.service_id)?.name||'Serviço inativo'),box);el('small',s.status==='running'?'Em produção':'Pausado',box);const clock=el('div','',box);clock.className='timer';timers.push({clock,intervals:s.production_intervals||[]});const act=async(action,qty)=>{await api('rpc/timer_action','POST',{p_action:action,p_session:s.id,...(qty===undefined?{}:{p_quantity:qty})});await show(view)};button(box,s.status==='running'?'Pausar':'Retomar',()=>act(s.status==='running'?'pause':'resume'));const qty=field(box,'Quantidade produzida','number','','1');qty.min='0';button(box,'Finalizar',async()=>{const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');if(confirm('Finalizar esta atividade com '+q+' peças?'))await act('finish',q)})}tick()}
+async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='users')await accounts(c);if(v==='productivity')await productivity(c);if(v==='monthly')await monthly(c);if(v==='economic')await economic(c);if(v==='employees')await employees(c);if(v==='records')await recordPage(c);if(v==='vacations')await vacations(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run,openVacations:()=>show('vacations')});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
+async function accounts(c){
+ if(role!=='admin')throw Error('Acesso negado');
+ el('h2','Gestão de usuários',c);
+ const rows=await api('rpc/patriarca_accounts','POST',{});
+ const form=el('form',null,el('article',null,c));
+ el('h3','Criar acesso',form);
+ const name=field(form,'Nome'),email=field(form,'E-mail','email'),pwd=field(form,'Senha inicial (mínimo de 12 caracteres)','password');
+ name.maxLength=100;pwd.minLength=12;pwd.autocomplete='new-password';email.autocomplete='off';
+ const profile=select(form,'Perfil',[{id:'gestor',name:'Gestor de produção'},{id:'admin',name:'Administrador'}]);
+ const note=el('p','',form);
+ profile.onchange=()=>{note.textContent=profile.value==='admin'?'Acesso completo, inclusive salários, atestados e gestão de usuários.':'Acesso à produção. Pode iniciar, pausar, retomar e finalizar atividades.'};
+ profile.onchange();
+ el('small','Confira o e-mail. A conta já nasce ativa e não envia convite. Entregue a senha de forma privada.',form);
+ const feedback=el('p','',form);feedback.setAttribute('role','alert');
+ const create=el('button','Criar usuário',form);create.type='submit';
+ form.onsubmit=event=>{
+   event.preventDefault();
+   run(async()=>{
+     const address=email.value.trim().toLowerCase(),label=name.value.trim(),kind=profile.value;
+     feedback.textContent='';
+     if(!label||!address||pwd.value.length<12){feedback.textContent='Confira o nome, e-mail e a senha.';return}
+     if(!confirm('Criar acesso '+(kind==='admin'?'de administrador com acesso completo':'de gestor de produção')+' para '+label+' ('+address+')?'))return;
+     create.disabled=true;
+     try{
+       await request('/functions/v1/patriarca-create-user','POST',{name:label,email:address,password:pwd.value,role:kind},await accessToken());
+       pwd.value='';
+       await saved('Conta criada para '+address+'.');
+     }catch(e){feedback.style.color='#a33324';feedback.textContent=e.message;message(e.message)}
+     finally{create.disabled=false}
+   });
+ };
+ el('h3','Contas cadastradas',c);
+ for(const row of rows){
+   const box=el('article',null,c);
+   el('strong',(row.display_name||row.email)+(row.own_account?' · Sua conta':''),box);
+   if(row.display_name)el('p',row.email,box);
+   el('p',(row.profile==='admin'?'Administrador':'Gestor de produção')+' · '+(row.active?'Ativo':'Bloqueado'),box);
+   if(!row.own_account)localAction(box,row.active?'Bloquear acesso':'Reativar acesso',async()=>{
+     if(!confirm((row.active?'Bloquear':'Reativar')+' o acesso de '+row.email+'?'))return;
+     await api('rpc/patriarca_access','POST',{p_user:row.id,p_active:!row.active});
+     await saved(row.active?'Acesso bloqueado.':'Acesso reativado.');
+   });
+ }
+}
+function simulatedProduction(employees,services){
+ const sessions=[];
+ let counter=0;
+ return async (path,method='GET',args)=>{
+   const table=path.split('?')[0];
+   if(method==='GET'){
+     if(table==='employees')return employees;
+     if(table==='services')return services;
+     if(table==='production_sessions')return sessions;
+   }
+   if(path!=='rpc/timer_action'||method!=='POST')throw Error('Operação indisponível na simulação.');
+   const now=new Date().toISOString();
+   if(args.p_action==='start'){
+     if(sessions.some(s=>s.employee_id===args.p_employee))throw Error('Já existe uma atividade simulada para essa pessoa.');
+     sessions.push({id:++counter,employee_id:args.p_employee,service_id:args.p_service,status:'running',production_intervals:[{started_at:now}]});
+     return;
+   }
+   const s=sessions.find(s=>s.id===args.p_session);
+   if(!s)throw Error('Simulação encerrada.');
+   if(args.p_action==='finish'){sessions.splice(sessions.indexOf(s),1);message('Simulação finalizada. Nenhuma peça registrada.')}
+   else if(args.p_action==='pause'){s.production_intervals.at(-1).ended_at=now;s.status='paused'}
+   else if(args.p_action==='resume'){s.production_intervals.push({started_at:now});s.status='running'}
+ };
+}
+async function previewManager(){
+ if(role!=='admin')throw Error('Acesso negado');
+ const [people,services]=await Promise.all([api('employees?select=id,name&active=eq.true&order=name'),api('services?select=id,name&active=eq.true&order=name')]);
+ const simulate=simulatedProduction(people,services);
+ view='preview';timers=[];
+ const area=$('content'),nav=$('nav');area.replaceChildren();nav.replaceChildren();
+ $('profile').textContent='Simulação do gestor · Nenhum lançamento será salvo.';
+ button(nav,'Voltar ao administrador',enter);
+ const phone=el('div',null,area);phone.style.cssText='max-width:390px;margin:auto;overflow-wrap:anywhere';
+ el('strong','Gestor de produção',phone);
+ const panel=el('div',null,phone);
+ await production(panel,simulate);
+}
+async function production(c,simulate=null){
+ const source=simulate||api;
+ const reload=async()=>{
+   if(!simulate)return show('production');
+   timers=[];c.replaceChildren();await production(c,simulate);
+ };
+ el('h2','Produção',c);const [emps,svcs,ss]=await Promise.all([source('employees?select=id,name,active&active=eq.true&order=name'),source('services?select=id,name,active&active=eq.true&order=name'),source('production_sessions?select=id,employee_id,service_id,status,production_intervals(started_at,ended_at)&status=in.(running,paused)&order=started_at')]);const a=el('article',null,c);const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);const start=button(a,'Iniciar atividade',async()=>{await source('rpc/timer_action','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value});await reload()});start.disabled=!emps.length||!svcs.length;button(c,'Atualizar atividades',reload);for(const s of ss){const box=el('article',null,c);el('h3',(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(svcs.find(x=>x.id===s.service_id)?.name||'Serviço inativo'),box);el('small',s.status==='running'?'Em produção':'Pausado',box);const clock=el('div','',box);clock.className='timer';timers.push({clock,intervals:s.production_intervals||[]});const act=async(action,qty)=>{await source('rpc/timer_action','POST',{p_action:action,p_session:s.id,...(qty===undefined?{}:{p_quantity:qty})});await reload()};button(box,s.status==='running'?'Pausar':'Retomar',()=>act(s.status==='running'?'pause':'resume'));const qty=field(box,'Quantidade produzida','number','','1');qty.inputMode='numeric';qty.min='0';button(box,'Finalizar',async()=>{const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');if(confirm((simulate?'Finalizar simulação com ':'Finalizar esta atividade com ')+q+' peças?'))await act('finish',q)})}tick()}
 function tick(){for(const t of timers){let n=Math.max(0,Math.floor(t.intervals.reduce((sum,i)=>sum+Math.max(0,(i.ended_at?Date.parse(i.ended_at):Date.now())-Date.parse(i.started_at)),0)/1000));t.clock.textContent=[Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')}}setInterval(tick,1000);
 
 async function productivity(c){
