@@ -1,4 +1,4 @@
-import { employeeEvents } from './employee-events.js';
+import { employeeEvents } from './employee-events.js?v=f7dca78';
 const URL='https://ccneprlgjhzfhehhlaqj.supabase.co', KEY='sb_publishable_2l_Vmg6gLxID5-FsveTXGQ_d5E4UoXa';
 const $=id=>document.getElementById(id);
 let session=null,role=null,refreshing=null,view='production',busy=false,timers=[];
