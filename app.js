@@ -19,7 +19,7 @@ async function certificate(path,file){
 }
 function save(s){session={...s,expires_at:Math.floor(Date.now()/1000)+s.expires_in};sessionStorage.setItem('patriarca-session',JSON.stringify(session))}
 function clear(){session=null;role=null;timers=[];sessionStorage.removeItem('patriarca-session');$('app').hidden=true;$('login').hidden=false;$('content').replaceChildren()}
-async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Produtividade',()=>show('productivity'));button($('nav'),'Bonificações mensais',()=>show('monthly'));button($('nav'),'Relatório econômico',()=>show('economic'));button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
+async function enter(){const rows=await api('app_users?select=role');role=rows[0]?.role;if(!['admin','gestor'].includes(role))throw Error('Usuário sem perfil autorizado');$('login').hidden=true;$('app').hidden=false;$('profile').textContent=role==='admin'?'Administrador':'Gestor de produção';$('nav').replaceChildren();button($('nav'),'Produção',()=>show('production'));if(role==='admin'){button($('nav'),'Produtividade',()=>show('productivity'));button($('nav'),'Bonificações mensais',()=>show('monthly'));button($('nav'),'Relatório econômico',()=>show('economic'));button($('nav'),'Funcionários',()=>show('employees'));button($('nav'),'Ficha funcional',()=>show('records'));button($('nav'),'Férias',()=>show('vacations'));button($('nav'),'Registros administrativos',()=>show('events'));button($('nav'),'Serviços e metas',()=>show('services'));button($('nav'),'Custo por hora',()=>show('cost'))}await show('production')}
 function button(parent,label,fn){const b=el('button',label,parent);b.type='button';b.onclick=()=>run(fn);return b}
 async function run(fn){if(busy)return;busy=true;message();try{await fn()}catch(e){message(e.message)}finally{busy=false}}
 $('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const f=new FormData(e.target);try{save(await request('/auth/v1/token?grant_type=password','POST',{email:f.get('email'),password:f.get('password')},null));await enter();e.target.reset()}catch(err){clear();throw err}})};
@@ -27,7 +27,7 @@ $('logout').onclick=()=>run(async()=>{try{await request('/auth/v1/logout','POST'
 function field(parent,label,type='text',value='',step){const l=el('label',label,parent),i=el('input',null,l);i.type=type;i.value=value;i.required=true;if(step)i.step=step;return i}
 function select(parent,label,rows){const l=el('label',label,parent),s=el('select',null,l);for(const r of rows){const o=el('option',r.name,s);o.value=r.id}return s}
 function number(i,min=0){if(!i.value||!Number.isFinite(Number(i.value))||Number(i.value)<min)throw Error('Confira os valores informados');return Number(i.value)}
-async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='productivity')await productivity(c);if(v==='monthly')await monthly(c);if(v==='economic')await economic(c);if(v==='employees')await employees(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
+async function show(v){view=v;timers=[];const c=$('content');c.replaceChildren();if(v==='production')await production(c);else if(role==='admin'){if(v==='productivity')await productivity(c);if(v==='monthly')await monthly(c);if(v==='economic')await economic(c);if(v==='employees')await employees(c);if(v==='records')await recordPage(c);if(v==='vacations')await vacations(c);if(v==='events')await employeeEvents(c,{api,certificate,el,button,field,select,run,openVacations:()=>show('vacations')});if(v==='services')await services(c);if(v==='cost')await cost(c)}}
 async function production(c){el('h2','Produção',c);const [emps,svcs,ss]=await Promise.all([api('employees?select=id,name,active&active=eq.true&order=name'),api('services?select=id,name,active&active=eq.true&order=name'),api('production_sessions?select=id,employee_id,service_id,status,production_intervals(started_at,ended_at)&status=in.(running,paused)&order=started_at')]);const a=el('article',null,c);const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);const start=button(a,'Iniciar atividade',async()=>{await api('rpc/timer_action','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value});await show(view)});start.disabled=!emps.length||!svcs.length;button(c,'Atualizar atividades',()=>show(view));for(const s of ss){const box=el('article',null,c);el('h3',(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(svcs.find(x=>x.id===s.service_id)?.name||'Serviço inativo'),box);el('small',s.status==='running'?'Em produção':'Pausado',box);const clock=el('div','',box);clock.className='timer';timers.push({clock,intervals:s.production_intervals||[]});const act=async(action,qty)=>{await api('rpc/timer_action','POST',{p_action:action,p_session:s.id,...(qty===undefined?{}:{p_quantity:qty})});await show(view)};button(box,s.status==='running'?'Pausar':'Retomar',()=>act(s.status==='running'?'pause':'resume'));const qty=field(box,'Quantidade produzida','number','','1');qty.min='0';button(box,'Finalizar',async()=>{const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');if(confirm('Finalizar esta atividade com '+q+' peças?'))await act('finish',q)})}tick()}
 function tick(){for(const t of timers){let n=Math.max(0,Math.floor(t.intervals.reduce((sum,i)=>sum+Math.max(0,(i.ended_at?Date.parse(i.ended_at):Date.now())-Date.parse(i.started_at)),0)/1000));t.clock.textContent=[Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')}}setInterval(tick,1000);
 
@@ -134,16 +134,304 @@ async function monthly(c){
  for(const input of [month,person,mode,from,to])input.addEventListener('change',()=>{revision++;out.replaceChildren()});
  button(a,'Consultar bonificações',load);await load();
 }
+const localDay=()=>new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Fortaleza'}).format(new Date());
+const dateBR=d=>d?d.split('-').reverse().join('/'):'—';
+const dayAfter=(d,n)=>new Date(Date.parse(d+'T00:00:00Z')+n*86400000).toISOString().slice(0,10);
+const spanDays=(a,b)=>Math.round((Date.parse(b)-Date.parse(a))/86400000)+1;
+const reais=v=>Number(v).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const detailsOf=r=>Array.isArray(r.employee_details)?r.employee_details[0]:r.employee_details;
+const historyOf=r=>[...(r.salary_history||[])].sort((x,y)=>y.effective_on.localeCompare(x.effective_on));
+const currentSalary=r=>historyOf(r).find(x=>x.effective_on<=localDay())?.salary??detailsOf(r)?.salary;
+const peopleQuery='employees?select=id,name,active,employee_details(admitted_on,terminated_on,salary),salary_history(effective_on,salary)&order=name,id';
+async function allPages(query){
+ const rows=[];
+ for(let offset=0;;offset+=100){
+   const page=await api(query+'&offset='+offset+'&limit=100');
+   rows.push(...page);
+   if(page.length<100)return rows;
+ }
+}
+function compactStyles(c){
+ const style=el('style',null,c);
+ style.textContent=`
+ .directory>details{border-bottom:1px solid #dee8e2}
+ .directory summary{cursor:pointer;min-height:46px;padding:11px 4px;font-weight:600;overflow-wrap:anywhere}
+ .directory summary span{float:right;margin-left:8px;font-weight:500;color:#275e48}
+ .directory details[open]>summary{background:#eaf4ef}
+ .directory input,.directory select{padding:8px}
+ .directory article{padding:10px;margin:4px 0 10px}
+ .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:0 12px}
+ .directory button{margin:3px;padding:9px 12px}
+ .directory [hidden]{display:none!important}
+ .directory p{margin:8px 0}
+ .directory .note{font-weight:600;overflow-wrap:anywhere}
+ @media print{body.print-record header,body.print-record main>*:not(#app),body.print-record #app>*:not(#content),body.print-record #content>*:not(.record),body.print-record .record button{display:none!important}
+ body.print-record #app,body.print-record .record{padding:0;margin:0;border:0}body.print-record .record p{break-inside:avoid}}
+ `;
+}
+function localAction(box,title,fn){
+ const msg=el('p','',box);msg.className='note';msg.setAttribute('role','status');
+ const b=button(box,title,async()=>{
+   msg.textContent='';
+   try{await fn()}catch(e){msg.style.color='#a33324';msg.textContent=e.message}
+ });
+ return b;
+}
+function directory(c,rows,type,caption,create,edit){
+ compactStyles(c);
+ const list=el('div',null,c);list.className='directory';
+ const search=field(list,'Pesquisar '+type,'search');search.required=false;
+ const normalize=s=>s.normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim();
+ let opened;
+ function entry(title,badge,render){
+   const d=el('details',null,list),summary=el('summary',null,d);
+   if(badge)el('span',badge,summary);
+   summary.append(title);
+   d.ontoggle=()=>{
+     if(!d.open)return;
+     if(opened&&opened!==d)opened.open=false;
+     opened=d;
+     if(!d.ready){
+       const box=el('article',null,d);
+       render(box);
+       button(box,'Fechar',()=>{d.open=false;summary.focus()});
+       d.ready=true;
+     }
+   };
+   return d;
+ }
+ entry('+ Cadastrar '+type,'',create);
+ const empty=el('p','Nenhum resultado.',list);
+ const items=rows.sort((a,b)=>a.name.localeCompare(b.name,'pt-BR',{numeric:true,sensitivity:'base'})).map(r=>[normalize(r.name),entry(r.name,caption(r),b=>edit(b,r))]);
+ search.oninput=()=>{
+   const q=normalize(search.value);
+   for(const [name,d] of items){d.hidden=!name.includes(q);if(d.hidden)d.open=false}
+   empty.hidden=items.some(([,d])=>!d.hidden);
+ };
+ search.oninput();
+}
+async function saved(text){
+ await show(view);
+ const feedback=el('p',text);feedback.setAttribute('role','status');feedback.style.color='#146440';
+ $('content').prepend(feedback);feedback.scrollIntoView({block:'nearest'});
+}
 async function employees(c){
-el('h2','Funcionários',c);
-const rows=await api('employees?select=id,name,active,employee_details(admitted_on,terminated_on,salary),salary_history(effective_on,salary)&order=name');
-const a=el('article',null,c),name=field(a,'Nome'),admission=field(a,'Admissão','date'),salary=field(a,'Salário inicial (R$)','number','','0.01');
-button(a,'Cadastrar funcionário',async()=>{if(!name.value.trim()||!admission.value)throw Error('Informe nome e admissão');await api('rpc/save_employee','POST',{p_id:null,p_name:name.value.trim(),p_admitted:admission.value,p_salary:number(salary),p_effective:admission.value,p_terminated:null});await show(view)});
-for(const r of rows){const b=el('article',null,c);el('h3',r.name+' — '+(r.active?'Ativo':'Inativo'),b);const d=Array.isArray(r.employee_details)?r.employee_details[0]:r.employee_details;const n=field(b,'Nome','text',r.name),ad=field(b,'Admissão','date',d?.admitted_on||''),sal=field(b,'Salário atual (R$)','number',d?.salary??'','0.01'),eff=field(b,'Data de vigência do salário','date',new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Fortaleza'}).format(new Date())),term=field(b,'Desligamento (vazio se ativo)','date',d?.terminated_on||'');term.required=false;
-button(b,'Salvar dados',async()=>{if(!n.value.trim()||!ad.value||!eff.value)throw Error('Preencha os dados obrigatórios');await api('rpc/save_employee','POST',{p_id:r.id,p_name:n.value.trim(),p_admitted:ad.value,p_salary:number(sal),p_effective:eff.value,p_terminated:term.value||null});await show(view)});
-el('h4','Histórico salarial',b);for(const h of (r.salary_history||[]).sort((x,y)=>y.effective_on.localeCompare(x.effective_on)))el('p',h.effective_on.split('-').reverse().join('/')+' — '+Number(h.salary).toLocaleString('pt-BR',{style:'currency',currency:'BRL'}),b);
-}}
-async function services(c){el('h2','Serviços e metas',c);const [rows,costs]=await Promise.all([api('services?select=id,name,active&order=name'),api('cost_settings?select=hourly_cost')]);const hourly=Number(costs[0]?.hourly_cost||0);const a=el('article',null,c),name=field(a,'Novo serviço');button(a,'Cadastrar serviço',async()=>{if(!name.value.trim())throw Error('Informe o nome');await api('services','POST',{name:name.value.trim()});await show(view)});for(const r of rows){const b=el('article',null,c);el('h3',r.name,b);const rename=el('details',null,b);el('summary','Editar nome do serviço',rename);const newName=field(rename,'Nome do serviço','text',r.name);button(rename,'Salvar nome',async()=>{const name=newName.value.trim();if(!name)throw Error('Informe o nome');await api('services?id=eq.'+encodeURIComponent(r.id),'PATCH',{name});await show(view);message('Nome do serviço atualizado com sucesso.')});const rates=await api('service_rates?select=target_per_hour,bonus_positive,bonus_negative,effective_at&service_id=eq.'+r.id+'&effective_at=lte.'+encodeURIComponent(new Date().toISOString())+'&order=effective_at.desc,id.desc&limit=1');const rate=rates[0];const target=field(b,'Meta por hora','number',rate?.target_per_hour??'','0.0001'),pos=field(b,'Bônus por peça excedente (R$)','number',rate?.bonus_positive??'','0.0001'),neg=field(b,'Compensação por peça faltante (R$)','number',rate?.bonus_negative??'','0.0001');const info=el('p',null,b);function calc(){const t=Number(target.value),n=Number(neg.value);const standard=t>0?hourly/t:0;info.textContent=t>0&&hourly>0?'Custo padrão por peça: R$ '+standard.toFixed(4).replace('.',',')+' | Compensação mínima em centavos: R$ '+(Math.ceil(standard*100)/100).toFixed(2).replace('.',',')+(n<standard?' — compensação abaixo do custo padrão':''):'Informe a meta e configure o custo da hora.';info.style.color=n<standard?'#dc4545':'inherit'}target.oninput=neg.oninput=calc;calc();button(b,'Salvar nova meta',async()=>{const t=number(target,0.0001),n=number(neg);if(!(hourly>0))throw Error('Configure o custo da hora antes de salvar');if(n*t+1e-9<hourly)throw Error('A compensação por peça faltante deve ser no mínimo igual ao custo padrão por peça.');await api('service_rates','POST',{service_id:r.id,target_per_hour:t,bonus_positive:number(pos),bonus_negative:n});await show(view)})}}
+ el('h2','Funcionários',c);
+ const rows=await allPages(peopleQuery);
+ directory(c,rows,'funcionário',r=>r.active?'Ativo':'Inativo',a=>{
+   const name=field(a,'Nome'),admission=field(a,'Admissão','date'),salary=field(a,'Salário inicial (R$)','number','','0.01');
+   localAction(a,'Cadastrar funcionário',async()=>{
+     if(!name.value.trim()||!admission.value)throw Error('Informe nome e admissão');
+     await api('rpc/save_employee','POST',{p_id:null,p_name:name.value.trim(),p_admitted:admission.value,p_salary:number(salary),p_effective:admission.value,p_terminated:null});
+     await saved('Funcionário cadastrado.');
+   });
+ },(b,r)=>{
+   const d=detailsOf(r),current=currentSalary(r);
+   button(b,'Ficha funcional',()=>recordPage(c,r.id));
+   const box=el('div',null,b);box.className='fields';
+   const n=field(box,'Nome','text',r.name),ad=field(box,'Admissão','date',d?.admitted_on||'');
+   el('p','Salário vigente em '+dateBR(localDay())+': '+(current==null?'—':reais(current)),b);
+   const changes=el('div',null,b);changes.className='fields';
+   const sal=field(changes,'Salário a registrar (R$)','number',current??'','0.01'),eff=field(changes,'Início da vigência','date',d?.terminated_on||localDay()),term=field(changes,'Desligamento (se houver)','date',d?.terminated_on||'');
+   term.required=false;
+   el('small','Para agendar um reajuste, informe o novo valor e uma data futura. O salário anterior vale até a véspera.',b);
+   localAction(b,'Salvar dados',async()=>{
+     if(!n.value.trim()||!ad.value||!eff.value)throw Error('Preencha os dados obrigatórios');
+     const amount=number(sal),future=eff.value>localDay()&&amount!==Number(current);
+     if(future&&!confirm('Agendar '+reais(amount)+' para '+dateBR(eff.value)+'?'))return;
+     await api('rpc/save_employee','POST',{p_id:r.id,p_name:n.value.trim(),p_admitted:ad.value,p_salary:amount,p_effective:eff.value,p_terminated:term.value||null});
+     await saved(future?'Reajuste agendado para '+dateBR(eff.value)+'.':'Dados salvos com sucesso.');
+   });
+   el('h4','Histórico salarial',b);
+   for(const h of historyOf(r)){
+     const future=h.effective_on>localDay();
+     const line=el('p',(future?'Agendado · ':'')+dateBR(h.effective_on)+' — '+reais(h.salary),b);
+     if(future)localAction(b,'Cancelar agendamento de '+dateBR(h.effective_on),async()=>{
+       if(!confirm('Cancelar o reajuste de '+dateBR(h.effective_on)+'?'))return;
+       await api('rpc/cancel_future_salary','POST',{p_employee:r.id,p_date:h.effective_on});
+       await saved('Agendamento cancelado.');
+     });
+   }
+ });
+}
+async function services(c){
+ el('h2','Serviços e metas',c);
+ const [rows,costs]=await Promise.all([
+   allPages('services?select=id,name,active,service_rates(target_per_hour,bonus_positive,bonus_negative)&order=name,id&service_rates.effective_at=lte.'+encodeURIComponent(new Date().toISOString())+'&service_rates.order=effective_at.desc,id.desc&service_rates.limit=1'),
+   api('cost_settings?select=hourly_cost')
+ ]);
+ const hourly=Number(costs[0]?.hourly_cost||0);
+ directory(c,rows,'serviço',r=>r.service_rates?.length?Number(r.service_rates[0].target_per_hour).toLocaleString('pt-BR')+' peças/h':'Sem meta',a=>{
+   const name=field(a,'Novo serviço');
+   localAction(a,'Cadastrar serviço',async()=>{
+     if(!name.value.trim())throw Error('Informe o nome');
+     await api('services','POST',{name:name.value.trim()});
+     await saved('Serviço cadastrado. Selecione o nome para definir a meta.');
+   });
+ },(b,r)=>{
+   const rename=el('details',null,b);el('summary','Editar nome do serviço',rename);
+   const newName=field(rename,'Nome do serviço','text',r.name);
+   localAction(rename,'Salvar nome',async()=>{
+     const name=newName.value.trim();if(!name)throw Error('Informe o nome');
+     await api('services?id=eq.'+encodeURIComponent(r.id),'PATCH',{name});await saved('Nome atualizado.');
+   });
+   const rate=r.service_rates?.[0],grid=el('div',null,b);grid.className='fields';
+   const target=field(grid,'Meta por hora','number',rate?.target_per_hour??'','0.0001'),pos=field(grid,'Bônus por peça excedente (R$)','number',rate?.bonus_positive??'','0.0001'),neg=field(grid,'Compensação por peça faltante (R$)','number',rate?.bonus_negative??'','0.0001');const info=el('p',null,b);function calc(){const t=Number(target.value),n=Number(neg.value);const standard=t>0?hourly/t:0;info.textContent=t>0&&hourly>0?'Custo padrão por peça: R$ '+standard.toFixed(4).replace('.',',')+' | Compensação mínima em centavos: R$ '+(Math.ceil(standard*100)/100).toFixed(2).replace('.',',')+(n<standard?' — compensação abaixo do custo padrão':''):'Informe a meta e configure o custo da hora.';info.style.color=n<standard?'#dc4545':'inherit'}target.oninput=neg.oninput=calc;calc();localAction(b,'Salvar nova meta',async()=>{const t=number(target,0.0001),n=number(neg);if(!(hourly>0))throw Error('Configure o custo da hora antes de salvar');if(n*t+1e-9<hourly)throw Error('A compensação por peça faltante deve ser no mínimo igual ao custo padrão por peça.');await api('service_rates','POST',{service_id:r.id,target_per_hour:t,bonus_positive:number(pos),bonus_negative:n});await saved('Nova meta registrada.')});
+ });
+}
+const eventNames={vacation:'Férias',absence:'Ausência',medical_certificate:'Atestado',spontaneous_bonus:'Bonificação espontânea'};
+const vacationLabel=r=>r.vacation_status==='taken'?'Gozadas':'Programadas';
+async function recordPage(c,selected=''){
+ view='records';c.replaceChildren();compactStyles(c);
+ el('h2','Ficha funcional',c);
+ const people=await allPages(peopleQuery);
+ const controls=el('div',null,c);controls.className='fields';
+ const person=select(controls,'Funcionário',[{id:'',name:'Selecione'},...people]);
+ person.value=selected;
+ const start=field(controls,'De (opcional)','date'),end=field(controls,'Até (opcional)','date');
+ start.required=end.required=false;
+ const sheet=el('article',null,c);sheet.className='record';sheet.hidden=true;
+ let revision=0;
+ for(const i of [person,start,end])i.oninput=()=>{revision++;sheet.hidden=true};
+ async function load(){
+   const r=people.find(e=>e.id===person.value),a=start.value,z=end.value,token=++revision;
+   if(!r||a&&z&&a>z)throw Error('Selecione um funcionário e confira as datas.');
+   const events=await allPages('employee_events?select=*&employee_id=eq.'+r.id+'&order=start_date.desc,id.desc');
+   if(revision!==token)return;
+   sheet.replaceChildren();sheet.hidden=false;
+   const d=detailsOf(r);
+   el('h2','Chapéus Patriarca · Ficha funcional',sheet);
+   el('h3',r.name+' · '+(r.active?'Ativo':'Inativo'),sheet);
+   el('p','Admissão: '+dateBR(d?.admitted_on)+' · Desligamento: '+dateBR(d?.terminated_on),sheet);
+   el('p','Consulta: '+(a?dateBR(a):'Admissão')+' a '+(z?dateBR(z):'Todos os registros'),sheet);
+   const matches=(first,last)=>(!a||!last||last>=a)&&(!z||first<=z);
+   el('h3','Histórico salarial',sheet);
+   let until=d?.terminated_on,count=0;
+   for(const h of historyOf(r)){
+     if(matches(h.effective_on,until)){
+       el('p',dateBR(h.effective_on)+(until?' a '+dateBR(until):' em diante')+' · '+reais(h.salary)+(h.effective_on>localDay()?' (agendado)':''),sheet);count++;
+     }
+     until=dayAfter(h.effective_on,-1);
+   }
+   if(!count)el('p','Sem salários no período.',sheet);
+   for(const [kind,label] of Object.entries(eventNames)){
+     const rows=events.filter(e=>e.kind===kind&&matches(e.start_date,e.end_date||e.start_date));
+     el('h3',label+' · '+rows.length,sheet);
+     let total=0;
+     for(const e of rows){
+       const first=e.start_date,last=e.end_date||first;
+       const days=spanDays(a&&a>first?a:first,z&&z<last?z:last);
+       const extra=kind==='vacation'?' · '+vacationLabel(e)+' · Aquisição desde '+dateBR(e.acquisition_start):'';
+       total+=kind==='spontaneous_bonus'?Number(e.amount):days;
+       const line=el('p',dateBR(first)+(e.end_date?' a '+dateBR(last):'')+extra+(e.amount!=null?' · '+reais(e.amount):'')+(e.notes?' · '+e.notes:''),sheet);
+       if(e.attachment_path)button(line,'Baixar atestado',async()=>{
+         const response=await certificate(e.attachment_path);
+         if(!response.ok)throw Error('Falha ao baixar atestado');
+         const link=el('a',null,line);link.href=window.URL.createObjectURL(await response.blob());link.download='atestado-'+first;link.click();link.remove();setTimeout(()=>window.URL.revokeObjectURL(link.href),30000);
+       });
+     }
+     if(rows.length)el('strong',kind==='spontaneous_bonus'?'Total: '+reais(total):'Dias nos registros do período: '+total,sheet);
+   }
+   button(sheet,'Imprimir ficha',()=>{document.body.classList.add('print-record');try{window.print()}finally{document.body.classList.remove('print-record')}});
+ }
+ const consult=button(c,'Consultar ficha',load);c.insertBefore(consult,sheet);
+ if(selected)await load();
+}
+function anniversary(date,n){
+ const y=Number(date.slice(0,4))+n;
+ const iso=String(y).padStart(4,'0')+date.slice(4);
+ return dayAfter(iso,0)===iso?iso:y+'-02-28';
+}
+function vacationCycles(admission,events,today){
+ const cycles=[];
+ for(let i=0;i<200&&anniversary(admission,i)<=today;i++){
+   const first=anniversary(admission,i),available=anniversary(admission,i+1),deadline=dayAfter(anniversary(admission,i+2),-1);
+   const rows=events.filter(e=>e.acquisition_start===first);
+   const days=status=>rows.filter(e=>e.vacation_status===status).reduce((sum,e)=>sum+spanDays(e.start_date,e.end_date),0);
+   const taken=days('taken'),scheduled=days('scheduled'),right=rows[0]?.vacation_days??30,left=right-taken-scheduled;
+   const remaining=spanDays(today,deadline)-1;
+   const late=rows.some(e=>e.end_date>deadline);
+   const status=taken===right?'Concluídas':remaining<0?'Vencidas':late?'Fora do prazo':scheduled&&rows.some(e=>e.vacation_status==='scheduled'&&e.end_date<today)?'Confirmar gozo':!left?'Programadas':available>today?'Em aquisição':remaining<=30?'Crítico':remaining<=60?'Urgente':remaining<=90?'Atenção':'Regular';
+   cycles.push({first,available,deadline,rows,right,taken,scheduled,left,status,late});
+ }
+ return cycles;
+}
+async function vacations(c){
+ compactStyles(c);el('h2','Férias',c);
+ const today=localDay();
+ const [people,events]=await Promise.all([
+   allPages('employees?select=id,name,active,employee_details(admitted_on,terminated_on)&order=name,id'),
+   allPages('employee_events?select=*&kind=eq.vacation&order=start_date,id')
+ ]);
+ const who=select(c,'Funcionário',[{id:'',name:'Todos os ativos'},...people.map(p=>({...p,name:p.name+(p.active?'':' (inativo)')}))]);
+ const filter=select(c,'Situação',[{id:'',name:'Em aberto'},{id:'all',name:'Todas'},...['Programadas','Em aquisição','Concluídas','Confirmar gozo','Vencidas','Crítico','Urgente','Atenção','Regular','Fora do prazo'].map(name=>({id:name,name}))]);
+ el('p','Previsão de 30 dias por período. Confira o direito com o responsável pela folha, inclusive faltas, afastamentos e abono. Verifique feriados, repouso semanal e aviso antes de programar.',c);
+ const out=el('div',null,c);out.className='directory';
+ function draw(){
+   out.replaceChildren();
+   const list=[];
+   for(const p of people.filter(p=>who.value?p.id===who.value:p.active)){
+     const d=detailsOf(p);
+     if(!d?.admitted_on){el('p',p.name+' · Complete a admissão no cadastro.',out);continue}
+     const records=events.filter(e=>e.employee_id===p.id);
+     if(records.some(e=>!e.acquisition_start)){el('p',p.name+' · Há férias sem vínculo. Revise antes de programar.',out);continue}
+     for(const v of vacationCycles(d.admitted_on,records,d.terminated_on||today)){
+       if(filter.value==='all'||(filter.value?filter.value===v.status:v.status!=='Concluídas'))list.push({p,v});
+     }
+   }
+   if(!list.length)el('p','Nenhum período para este filtro.',out);
+   for(const {p,v} of list.sort((a,b)=>a.v.deadline.localeCompare(b.v.deadline))){
+     const box=el('details',null,out),summary=el('summary',null,box);
+     const badge=el('span',v.status,summary);
+     badge.style.color=['Vencidas','Crítico','Fora do prazo'].includes(v.status)?'#a32a21':['Atenção','Urgente','Confirmar gozo'].includes(v.status)?'#995000':'#22634b';
+     summary.append(p.name+' · '+(v.available>today?'Direito previsto em '+dateBR(v.available):v.left+' dia(s) a programar · Prazo '+dateBR(v.deadline)));
+     const body=el('article',null,box);
+     el('p','Aquisição: '+dateBR(v.first)+' a '+dateBR(dayAfter(v.available,-1)),body);
+     el('p','Gozo: '+dateBR(v.available)+' a '+dateBR(v.deadline),body);
+     el('strong','Dias de gozo: '+v.right+' · Gozados: '+v.taken+' · Programados: '+v.scheduled+' · Restantes: '+v.left,body);
+     for(const e of v.rows){
+       el('p',vacationLabel(e)+' · '+dateBR(e.start_date)+' a '+dateBR(e.end_date)+(e.notes?' · '+e.notes:''),body);
+       if(e.vacation_status==='scheduled'){
+         if(e.end_date<=today)localAction(body,'Confirmar gozo',async()=>{
+           if(!confirm('Confirmar férias gozadas até '+dateBR(e.end_date)+'?'))return;
+           await api('employee_events?id=eq.'+e.id,'PATCH',{vacation_status:'taken'});
+           await saved('Gozo confirmado.');
+         });
+         const edit=el('details',null,body);el('summary','Reprogramar datas',edit);form(edit,p,v,e);
+       }
+     }
+     if(p.active&&v.left>0)form(body,p,v);
+   }
+ }
+ function form(body,p,v,existing){
+   const grid=el('div',null,body);grid.className='fields';
+   const right=field(grid,'Dias de direito para gozo','number',v.right,'1');right.disabled=!!v.rows.length;
+   const start=field(grid,'Início das férias','date',existing?.start_date||'');start.min=v.available;
+   const end=field(grid,'Final das férias','date',existing?.end_date||'');
+   const notes=field(grid,'Observações','text',existing?.notes||'');notes.required=false;
+   const info=el('p','',body);
+   const max=()=>Number(right.value)-v.scheduled-v.taken+(existing?spanDays(existing.start_date,existing.end_date):0);
+   function calculate(){
+     if(!start.value||!end.value){info.textContent='';return}
+     const n=spanDays(start.value,end.value);
+     info.textContent=n+' dia(s) · Saldo após lançamento: '+(max()-n)+(end.value>v.deadline?' · Atenção: ultrapassa o prazo de gozo.':'');
+   }
+   start.onchange=right.onchange=()=>{
+     if(start.value&&max()>0&&max()<=30)end.value=dayAfter(start.value,max()-1);
+     calculate();
+   };
+   end.onchange=calculate;calculate();
+   localAction(body,existing?'Salvar novas datas':'Programar férias',async()=>{
+     if(!start.value||!end.value||start.value<v.available||end.value<start.value||spanDays(start.value,end.value)>max())throw Error('Confira datas e saldo disponível.');
+     if(end.value>v.deadline&&!confirm('O período ultrapassa o prazo de gozo. Registrar mesmo assim?'))return;
+     const data={employee_id:p.id,kind:'vacation',acquisition_start:v.first,vacation_days:number(right,1),start_date:start.value,end_date:end.value,vacation_status:'scheduled',notes:notes.value.trim()||null};
+     const rows=await api(existing?'employee_events?id=eq.'+existing.id+'&vacation_status=eq.scheduled':'employee_events',existing?'PATCH':'POST',data,{Prefer:'return=representation'});
+     if(!rows.length)throw Error('Atualize o painel antes de salvar.');
+     await saved('Férias programadas para '+p.name+'.');
+   });
+ }
+ who.onchange=filter.onchange=draw;draw();
+}
 async function cost(c){el('h2','Custo padrão de mão de obra',c);const rows=await api('cost_settings?select=hourly_cost');const i=field(c,'Custo por hora (R$)','number',rows[0]?.hourly_cost??'','0.0001');button(c,'Salvar',async()=>{const hourly_cost=number(i,0.0001);await api(rows.length?'cost_settings?id=eq.true':'cost_settings',rows.length?'PATCH':'POST',{hourly_cost});await show(view)})}
 try{session=JSON.parse(sessionStorage.getItem('patriarca-session')||'null');if(session)run(async()=>{try{await enter()}catch(e){clear();throw e}})}catch{clear()}
 

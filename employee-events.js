@@ -59,7 +59,7 @@ async function download(certificate, path, el) {
   setTimeout(() => window.URL.revokeObjectURL(url), 30000);
 }
 
-export async function employeeEvents(container, { api, certificate, el, button, field, select, run }) {
+export async function employeeEvents(container, { api, certificate, el, button, field, select, run, openVacations }) {
   el('h2', 'Registros administrativos', container);
   const employees = await api('employees?select=id,name,active&order=name,id');
   const options = employees.map(employee => ({
@@ -69,8 +69,9 @@ export async function employeeEvents(container, { api, certificate, el, button, 
   const employeeNames = new Map(options.map(employee => [employee.id, employee.name]));
   const form = el('form', null, el('article', null, container));
   el('h3', 'Novo registro', form);
+  if(openVacations)button(form,'Programar férias e consultar saldos',openVacations);
   const employee = select(form, 'Funcionário', options);
-  const kind = select(form, 'Tipo', kinds);
+  const kind = select(form, 'Tipo', kinds.filter(k=>k.id!=='vacation'));
   const start = field(form, 'Data inicial', 'date');
   const end = field(form, 'Data final', 'date');
   const vacationStatus = select(form, 'Situação das férias', vacationStatuses);
