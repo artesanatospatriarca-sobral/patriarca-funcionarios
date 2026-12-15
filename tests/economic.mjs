@@ -13,7 +13,9 @@ const confirm=()=>true, setInterval=()=>{},sessionStorage={getItem:()=>null};
 const src=fs.readFileSync('app.js','utf8').split('\n').slice(1).join('\n');
 const {monthly,economic}=new Function('document','confirm','setInterval','sessionStorage','mock',src+'\n api=mock;return {monthly,economic}')(document,confirm,setInterval,sessionStorage,mock);
 let hourly=10,seconds=3600;let query;let paid=[],status='open',qty=150,posts=0;
+let factory;
 async function mock(url,method,body){
+ if(factory){assert(!method);return factory[url.split('?')[0]]}
  if(url.startsWith("production_sessions?"))query=url;
  if(method==='POST'){assert.equal(body.p_expected,50);posts++;paid.push({employee_id:'e',payable:50,paid_at:'2026-12-12'});return}
  return {employees:[{id:'e',name:'Ana',active:false}],employee_details:[{employee_id:'e'}],early_bonus_payments:paid,monthly_closings:[{status}],monthly_balances:[{employee_id:'e',positive:0,negative:0,payable:0,spontaneous:50,early_paid:50}],employee_events:[{employee_id:'e',amount:50}],production_sessions:qty===null?[]:[{employee_id:'e',quantity:qty,production_results:{bonus_amount:0,target_per_hour:100,hourly_cost:hourly,effective_seconds:seconds}}]}[url.split('?')[0]]
@@ -59,4 +61,29 @@ for(const [rate,production,expected,summary] of [
  await check('Diferença de custo: '+expected);
  assert(root.text().includes(summary)&&root.text().includes(production+'%'));
 }
+const activity=(employee_id,target_per_hour,quantity)=>({employee_id,quantity,production_results:{target_per_hour,hourly_cost:12,effective_seconds:3600}});
+factory={
+ employees:[{id:'a',name:'A',active:true},{id:'b',name:'B',active:false},{id:'c',name:'C',active:true}],
+ production_sessions:[activity('a',100,100),activity('a',200,300),activity('b',100,50)],
+ monthly_closings:[{status:'paid'}],
+ monthly_balances:[{employee_id:'a',payable:2,spontaneous:1},{employee_id:'b',payable:1,spontaneous:0},{employee_id:'c',payable:0,spontaneous:2}],
+ early_bonus_payments:[{employee_id:'a',payable:3}]
+};
+root.replaceChildren();await economic(root);
+const all=root.flat().find(n=>n.tag==='select');
+all.value='all';all.oninput();
+await check('Custos mensais pendentes: 2');
+const inputs=root.flat().filter(n=>n.type==='number').slice(1);
+assert.equal(inputs.length,2);
+inputs[0].value='1680';inputs[0].oninput();
+assert(!root.text().includes('Saldo da fábrica'));
+inputs[1].value='2184';inputs[1].oninput();
+assert(root.text().includes('Saldo da fábrica: -R$ 3,00'),root.text());
+assert(root.text().includes('Bônus pagos: R$ 6,00'));
+assert(root.text().includes('Produtividade: 100%'));
+const dates=root.flat().filter(n=>n.type==='date');
+dates[1].value=dates[0].value;dates[1].oninput();
+await check('Saldo da fábrica antes dos bônus: +R$ 3,00');
+factory.production_sessions=[];
+await check('Sem produção ou bonificações');
 console.log('OK');
