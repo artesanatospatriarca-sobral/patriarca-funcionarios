@@ -142,7 +142,7 @@ const reais=v=>Number(v).toLocaleString('pt-BR',{style:'currency',currency:'BRL'
 const detailsOf=r=>Array.isArray(r.employee_details)?r.employee_details[0]:r.employee_details;
 const historyOf=r=>[...(r.salary_history||[])].sort((x,y)=>y.effective_on.localeCompare(x.effective_on));
 const currentSalary=r=>historyOf(r).find(x=>x.effective_on<=localDay())?.salary??detailsOf(r)?.salary;
-const peopleQuery='employees?select=id,name,active,employee_details(admitted_on,terminated_on,salary),salary_history(effective_on,salary)&order=name,id';
+const peopleQuery='employees?select=id,name,active,employee_details(vacation_control_from,admitted_on,terminated_on,salary),salary_history(effective_on,salary)&order=name,id';
 async function allPages(query){
  const rows=[];
  for(let offset=0;;offset+=100){
@@ -215,14 +215,47 @@ async function saved(text){
  const feedback=el('p',text);feedback.setAttribute('role','status');feedback.style.color='#146440';
  $('content').prepend(feedback);feedback.scrollIntoView({block:'nearest'});
 }
+function estimatedFirst(admission,start){
+ let n=Number(start.slice(0,4))-Number(admission.slice(0,4));
+ if(n<1)return null;
+ if(anniversary(admission,n)>start)n--;
+ return n>0?anniversary(admission,n-1):null;
+}
+function lastLeave(parent,admission){
+ const block=el('details',null,parent);
+ el('summary','Últimas férias gozadas (opcional)',block);
+ el('small','Informe apenas o último descanso já concluído. A estimativa considera o último direito adquirido até o início das férias. Para quem nunca tirou férias, deixe em branco.',block);
+ const grid=el('div',null,block);grid.className='fields';
+ const first=field(grid,'Primeiro dia de férias','date'),last=field(grid,'Último dia de férias','date');
+ first.required=last.required=false;first.max=last.max=localDay();
+ const preview=el('p','',block);
+ function refresh(){
+   const a=admission.value,s=first.value,e=last.value;
+   const period=a&&s&&estimatedFirst(a,s);
+   const days=s&&e?spanDays(s,e):0;
+   preview.textContent=!s&&!e?'':!period?'Confira a admissão e o início das férias.':!days||days<1||days>30||e>localDay()?'Confira as datas das férias já gozadas.':
+     'Período aquisitivo estimado: '+dateBR(period)+' a '+dateBR(dayAfter(anniversary(a,Number(period.slice(0,4))-Number(a.slice(0,4))+1),-1))+' · '+days+' dias gozados.'+(days<30?' Saldo estimado: '+(30-days)+' dia(s).':'');
+ }
+ first.onchange=()=>{if(first.value&&!last.value)last.value=dayAfter(first.value,29);refresh()};
+ last.oninput=admission.oninput=refresh;
+ return async payload=>{
+   if(!first.value&&!last.value){await api('rpc/save_employee','POST',payload);return true}
+   refresh();
+   if(!preview.textContent.startsWith('Período aquisitivo'))throw Error(preview.textContent);
+   if(!confirm(preview.textContent+' Iniciar o controle nesse período e deixar os anteriores fora do painel?'))return false;
+   await api('rpc/save_employee_with_vacation','POST',{...payload,p_start:first.value,p_end:last.value});
+   return true;
+ };
+}
 async function employees(c){
  el('h2','Funcionários',c);
  const rows=await allPages(peopleQuery);
  directory(c,rows,'funcionário',r=>r.active?'Ativo':'Inativo',a=>{
    const name=field(a,'Nome'),admission=field(a,'Admissão','date'),salary=field(a,'Salário inicial (R$)','number','','0.01');
+   const saveNew=lastLeave(a,admission);
    localAction(a,'Cadastrar funcionário',async()=>{
      if(!name.value.trim()||!admission.value)throw Error('Informe nome e admissão');
-     await api('rpc/save_employee','POST',{p_id:null,p_name:name.value.trim(),p_admitted:admission.value,p_salary:number(salary),p_effective:admission.value,p_terminated:null});
+     if(!await saveNew({p_id:null,p_name:name.value.trim(),p_admitted:admission.value,p_salary:number(salary),p_effective:admission.value,p_terminated:null}))return;
      await saved('Funcionário cadastrado.');
    });
  },(b,r)=>{
@@ -235,11 +268,13 @@ async function employees(c){
    const sal=field(changes,'Salário a registrar (R$)','number',current??'','0.01'),eff=field(changes,'Início da vigência','date',d?.terminated_on||localDay()),term=field(changes,'Desligamento (se houver)','date',d?.terminated_on||'');
    term.required=false;
    el('small','Para agendar um reajuste, informe o novo valor e uma data futura. O salário anterior vale até a véspera.',b);
+   const saveEdited=d?.vacation_control_from?async payload=>{await api('rpc/save_employee','POST',payload);return true}:lastLeave(b,ad);
+   if(d?.vacation_control_from)el('p','Controle de férias desde o período iniciado em '+dateBR(d.vacation_control_from),b);
    localAction(b,'Salvar dados',async()=>{
      if(!n.value.trim()||!ad.value||!eff.value)throw Error('Preencha os dados obrigatórios');
      const amount=number(sal),future=eff.value>localDay()&&amount!==Number(current);
      if(future&&!confirm('Agendar '+reais(amount)+' para '+dateBR(eff.value)+'?'))return;
-     await api('rpc/save_employee','POST',{p_id:r.id,p_name:n.value.trim(),p_admitted:ad.value,p_salary:amount,p_effective:eff.value,p_terminated:term.value||null});
+     if(!await saveEdited({p_id:r.id,p_name:n.value.trim(),p_admitted:ad.value,p_salary:amount,p_effective:eff.value,p_terminated:term.value||null}))return;
      await saved(future?'Reajuste agendado para '+dateBR(eff.value)+'.':'Dados salvos com sucesso.');
    });
    el('h4','Histórico salarial',b);
@@ -342,9 +377,11 @@ function anniversary(date,n){
  const iso=String(y).padStart(4,'0')+date.slice(4);
  return dayAfter(iso,0)===iso?iso:y+'-02-28';
 }
-function vacationCycles(admission,events,today){
+function vacationCycles(admission,events,today,baseline=null){
  const cycles=[];
- for(let i=0;i<200&&anniversary(admission,i)<=today;i++){
+ const first=baseline||events.map(e=>e.acquisition_start).filter(Boolean).sort()[0]||estimatedFirst(admission,today)||admission;
+ const startIndex=Math.max(0,Number(first.slice(0,4))-Number(admission.slice(0,4)));
+ for(let i=startIndex;i<200&&anniversary(admission,i)<=today;i++){
    const first=anniversary(admission,i),available=anniversary(admission,i+1),deadline=dayAfter(anniversary(admission,i+2),-1);
    const rows=events.filter(e=>e.acquisition_start===first);
    const days=status=>rows.filter(e=>e.vacation_status===status).reduce((sum,e)=>sum+spanDays(e.start_date,e.end_date),0);
@@ -360,7 +397,7 @@ async function vacations(c){
  compactStyles(c);el('h2','Férias',c);
  const today=localDay();
  const [people,events]=await Promise.all([
-   allPages('employees?select=id,name,active,employee_details(admitted_on,terminated_on)&order=name,id'),
+   allPages('employees?select=id,name,active,employee_details(vacation_control_from,admitted_on,terminated_on)&order=name,id'),
    allPages('employee_events?select=*&kind=eq.vacation&order=start_date,id')
  ]);
  const who=select(c,'Funcionário',[{id:'',name:'Todos os ativos'},...people.map(p=>({...p,name:p.name+(p.active?'':' (inativo)')}))]);
@@ -375,7 +412,10 @@ async function vacations(c){
      if(!d?.admitted_on){el('p',p.name+' · Complete a admissão no cadastro.',out);continue}
      const records=events.filter(e=>e.employee_id===p.id);
      if(records.some(e=>!e.acquisition_start)){el('p',p.name+' · Há férias sem vínculo. Revise antes de programar.',out);continue}
-     for(const v of vacationCycles(d.admitted_on,records,d.terminated_on||today)){
+     const previous=records.filter(e=>e.vacation_status==='taken').sort((a,b)=>b.end_date.localeCompare(a.end_date))[0];
+     if(previous)el('p',p.name+' · Últimas férias gozadas: '+dateBR(previous.start_date)+' a '+dateBR(previous.end_date),out);
+     else if(!records.length&&estimatedFirst(d.admitted_on,d.terminated_on||today))el('small',p.name+' · Sem histórico inicial. Exibindo o último período adquirido e o atual. Informe as últimas férias em Funcionários.',out);
+     for(const v of vacationCycles(d.admitted_on,records,d.terminated_on||today,d.vacation_control_from)){
        if(filter.value==='all'||(filter.value?filter.value===v.status:v.status!=='Concluídas'))list.push({p,v});
      }
    }
