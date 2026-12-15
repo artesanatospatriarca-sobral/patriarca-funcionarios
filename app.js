@@ -148,11 +148,11 @@ async function cost(c){el('h2','Custo padrão de mão de obra',c);const rows=awa
 try{session=JSON.parse(sessionStorage.getItem('patriarca-session')||'null');if(session)run(async()=>{try{await enter()}catch(e){clear();throw e}})}catch{clear()}
 
 async function economic(c){
- el('h2','Relatório econômico individual',c);
+ el('h2','Relatório econômico',c);
  el('p','Estimativa de mão de obra por mês de produção. O custo informado vale só para esta simulação. Não altera salários ou bonificações.',c);
  const controls=el('article',null,c);
  const people=await api('employees?select=id,name,active&order=name');
- const who=select(controls,'Funcionário',[{id:'',name:'Selecione'},...people.map(e=>({...e,name:e.name+(e.active?'':' (inativo)')}))]);
+ const who=select(controls,'Funcionário',[{id:'',name:'Selecione'},{id:'all',name:'Todos — geral da fábrica'},...people.map(e=>({...e,name:e.name+(e.active?'':' (inativo)')}))]);
  const month=field(controls,'Mês de produção','month',new Intl.DateTimeFormat('sv-SE',{timeZone:'America/Fortaleza'}).format(new Date()).slice(0,7));
  const from=field(controls,'Data inicial','date');
  const to=field(controls,'Data final','date');
@@ -167,44 +167,108 @@ async function economic(c){
  el('small','Escolha os dias dentro do mês. A consulta inclui a data final e considera a data de conclusão de cada atividade. Em períodos parciais, o resultado é anterior aos bônus mensais.',controls);
  const cost=field(controls,'Custo mensal estimado com encargos (R$)','number','','0.01');
  const out=el('section',null,c);
+ const estimates=new Map();
  let version=0;
- for(const i of [who,month,from,to,cost])i.oninput=()=>{version++;out.replaceChildren();if(i===month)resetPeriod();if(i===who)cost.value=''};
+ for(const i of [who,month,from,to,cost])i.oninput=()=>{version++;out.replaceChildren();if(i===month)resetPeriod();if(i===who){cost.parentElement.hidden=who.value==='all';cost.value=estimates.get(who.value)||''}};
  button(controls,'Calcular resultado',async()=>{
    out.replaceChildren();
-   const token=++version,id=who.value,start=month.value+'-01',monthlyCost=number(cost,0.01);
+   const token=++version,id=who.value,start=month.value+'-01',general=id==='all';
+   const monthlyCost=general?null:number(cost,0.01);
+   if(id&&!general)estimates.set(id,cost.value);
    if(!id||!month.value)throw Error('Informe funcionário e mês.');
    const first=from.value,last=to.value;
    if(!first||!last||first>last||first<start||last>to.max)throw Error('Selecione datas em ordem dentro do mês escolhido.');
    const full=first===start&&last===to.max;
    const end=new Date(Date.parse(last+'T00:00:00Z')+86400000);
-   const filter='&month=eq.'+start+'&employee_id=eq.'+id;
+   const employeeFilter=general?'':'&employee_id=eq.'+id;
+   const filter='&month=eq.'+start+employeeFilter;
+   async function payments(path){
+     const all=[];
+     for(let offset=0;;offset+=100){
+       const page=await api(path+filter+'&order=employee_id&limit=100&offset='+offset);
+       all.push(...page);
+       if(page.length<100)return all;
+     }
+   }
    const [early,closing,balances]=full?await Promise.all([
-     api('early_bonus_payments?select=payable'+filter),
+     payments('early_bonus_payments?select=employee_id,payable'),
      api('monthly_closings?select=status&month=eq.'+start),
-     api('monthly_balances?select=payable,spontaneous,early_paid'+filter)
+     payments('monthly_balances?select=employee_id,payable,spontaneous')
    ]):[[],[],[]];
-   const b=balances[0];
-   const paid=early.length?Number(early[0].payable):closing[0]?.status==='paid'&&b?Number(b.payable)+Number(b.spontaneous):0;
-   const q='production_sessions?select=id,quantity,production_results(effective_seconds,hourly_cost,target_per_hour)&employee_id=eq.'+id+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+first+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
-   let hours=0,standard=0,value=0;
+   const groups=new Map();
+   function group(key){
+     if(!groups.has(key))groups.set(key,{id:key,hours:0,value:0,standard:0,paid:0});
+     return groups.get(key);
+   }
+   if(closing[0]?.status==='paid')for(const b of balances)group(b.employee_id).paid=Number(b.payable)+Number(b.spontaneous);
+   for(const e of early)group(e.employee_id).paid=Number(e.payable);
+   const q='production_sessions?select=id,employee_id,quantity,production_results(effective_seconds,hourly_cost,target_per_hour)'+employeeFilter+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+first+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
+
    for(let offset=0;;offset+=100){
      const rows=await api(q+'&offset='+offset);
      for(const row of rows){
        const r=Array.isArray(row.production_results)?row.production_results[0]:row.production_results;
        if(!r||!(r.target_per_hour>0)||!(r.effective_seconds>0)||r.hourly_cost==null||row.quantity==null)throw Error('Confira a meta, o tempo e o custo das atividades antes de calcular.');
        const h=r.effective_seconds/3600;
-       hours+=h;
-       standard+=h*r.hourly_cost;
-       value+=row.quantity/r.target_per_hour*r.hourly_cost;
+       const g=group(row.employee_id);
+       g.hours+=h;
+       g.standard+=h*r.hourly_cost;
+       g.value+=row.quantity/r.target_per_hour*r.hourly_cost;
      }
      if(rows.length<100)break;
    }
    if(token!==version)return;
-   const rate=monthlyCost/168,labor=hours*rate,result=Math.round((value-labor-paid)*100)/100;
    const fmt=n=>n.toLocaleString('pt-BR',{maximumFractionDigits:2});
    const cash=n=>n.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+   const period=[first,last].map(d=>d.split('-').reverse().join('/')).join(' a ');
+   if(general){
+     const rows=people.map(p=>({...p,...groups.get(p.id)})).filter(r=>r.hours||r.paid);
+     if([...groups.keys()].some(key=>!people.some(p=>p.id===key)))throw Error('Cadastro incompleto. Atualize a página antes de calcular.');
+     if(!rows.length){el('p','Sem produção ou bonificações pagas neste período.',out);return}
+     const summary=el('article',null,out);
+     el('h3','Fábrica · '+period,summary);
+     const totals=el('section',null,summary);
+     el('small','Informe o custo mensal com encargos de cada pessoa. O saldo é atualizado automaticamente. Base de 168 h por mês, contando só as horas de produção.',summary);
+     const signed=n=>(n>0?'+':'')+cash(n/100);
+     function balance(node,cents,label){
+       node.textContent=label+signed(cents);
+       node.style.color=cents<0?'#b91c1c':cents>0?'#16714c':'inherit';
+     }
+     function refresh(){
+       totals.replaceChildren();
+       let missing=0,net=0,worked=0,produced=0,base=0,wages=0,bonuses=0;
+       for(const r of rows){
+         const amount=Number(r.input?.value);
+         if(r.hours&&(!(amount>0)||!Number.isFinite(amount))){
+           missing++;r.line.textContent='Informe o custo mensal';r.line.style.color='inherit';continue;
+         }
+         const expense=r.hours?r.hours*amount/168:0;
+         const cents=Math.round((r.value-expense-r.paid)*100);
+         balance(r.line,cents,'Diferença: ');
+         net+=cents;worked+=r.hours;produced+=r.value;base+=r.standard;wages+=expense;bonuses+=r.paid;
+       }
+       if(missing){el('strong','Custos mensais pendentes: '+missing+'. Preencha todos para ver o saldo da fábrica.',totals);return}
+       balance(el('strong',null,totals),net,'Saldo da fábrica'+(full?'':' antes dos bônus')+': ');
+       el('p',net===0?'Custo dentro do padrão.':'Custo '+cash(Math.abs(net)/100)+(net>0?' abaixo':' acima')+' do padrão para a produção realizada.',totals);
+       el('p',rows.length+' funcionário(s) · '+fmt(worked)+' h · Produtividade: '+(base?fmt(100*produced/base)+'%':'—'),totals);
+       el('p','Produção equivalente: '+cash(produced)+' · Custo das horas: '+cash(wages)+(full?' · Bônus pagos: '+cash(bonuses):''),totals);
+     }
+     for(const r of rows){
+       const box=el('article',null,out);
+       el('h3',r.name+(r.active?'':' (inativo)'),box);
+       el('p',fmt(r.hours)+' h · Produtividade: '+(r.standard?fmt(100*r.value/r.standard)+'%':'—')+(r.paid?' · Bônus pagos: '+cash(r.paid):''),box);
+       if(r.hours){
+         r.input=field(box,'Custo mensal com encargos (R$)','number',estimates.get(r.id)||'','0.01');
+         r.input.oninput=()=>{estimates.set(r.id,r.input.value);refresh()};
+       }
+       r.line=el('strong',null,box);
+     }
+     refresh();return;
+   }
+   const {hours,standard,value,paid}=group(id);
+   const rate=monthlyCost/168,labor=hours*rate,result=Math.round((value-labor-paid)*100)/100;
    const card=el('article',null,out);
-   el('h3',people.find(e=>e.id===id).name+' · '+[first,last].map(d=>d.split('-').reverse().join('/')).join(' a '),card);
+   el('h3',people.find(e=>e.id===id).name+' · '+period,card);
    const pct=n=>standard?fmt(100*n/standard)+'%':'—';
    if(!hours)el('p','Sem horas de produção finalizadas neste período.',card);
    if(!hours&&!paid)return;
