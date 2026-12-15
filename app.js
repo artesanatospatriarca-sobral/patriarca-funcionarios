@@ -4,7 +4,13 @@ const $=id=>document.getElementById(id);
 let session=null,role=null,refreshing=null,view='production',busy=false,timers=[];
 const el=(tag,text,parent)=>{const n=document.createElement(tag);if(text!=null)n.textContent=text;if(parent)parent.append(n);return n};
 function message(s=''){$('message').textContent=s}
-async function request(path,method='GET',body,token=session?.access_token,extraHeaders={}){const headers={apikey:KEY,'Content-Type':'application/json',...extraHeaders};if(token)headers.Authorization='Bearer '+token;const r=await fetch(URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});const t=await r.text();let d;try{d=JSON.parse(t)}catch{d=t}if(!r.ok)throw Error(d?.message||d?.msg||d?.error_description||'Falha na comunicação');return d}
+async function request(path,method='GET',body,token=session?.access_token,extraHeaders={}){const headers={apikey:KEY,'Content-Type':'application/json',...extraHeaders};if(token)headers.Authorization='Bearer '+token;const r=await fetch(URL+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});const t=await r.text();let d;try{d=JSON.parse(t)}catch{d=t}if(!r.ok){
+ if(path.includes('grant_type=refresh_token')&&[400,401,403].includes(r.status)){
+   clear();throw Error('Sessão expirada. Entre novamente.');
+ }
+ if(path.includes('grant_type=password')&&d?.error_code==='invalid_credentials')throw Error('Confira seu e-mail e senha.');
+ throw Error(d?.message||d?.msg||d?.error_description||'Falha na comunicação');
+}return d}
 async function accessToken(){if(!session)throw Error('Entre novamente');if(session.expires_at<Date.now()/1000+60){if(!refreshing)refreshing=request('/auth/v1/token?grant_type=refresh_token','POST',{refresh_token:session.refresh_token},null).then(save).finally(()=>refreshing=null);await refreshing}return session.access_token}
 async function api(path,method='GET',body,headers){return request('/rest/v1/'+path,method,body,await accessToken(),headers)}
 async function certificate(path,file){
@@ -23,7 +29,7 @@ async function enter(){const rows=await api('app_users?select=role');role=rows[0
 function button(parent,label,fn){const b=el('button',label,parent);b.type='button';b.onclick=()=>run(fn);return b}
 async function run(fn){if(busy)return;busy=true;message();try{await fn()}catch(e){message(e.message)}finally{busy=false}}
 $('loginForm').onsubmit=e=>{e.preventDefault();run(async()=>{const f=new FormData(e.target);try{save(await request('/auth/v1/token?grant_type=password','POST',{email:f.get('email'),password:f.get('password')},null));await enter();e.target.reset()}catch(err){clear();throw err}})};
-$('logout').onclick=()=>run(async()=>{try{await request('/auth/v1/logout','POST')}finally{clear()}});
+$('logout').onclick=()=>run(async()=>{try{await request('/auth/v1/logout?scope=local','POST')}finally{clear()}});
 function field(parent,label,type='text',value='',step){const l=el('label',label,parent),i=el('input',null,l);i.type=type;i.value=value;i.required=true;if(step)i.step=step;return i}
 function select(parent,label,rows){const l=el('label',label,parent),s=el('select',null,l);for(const r of rows){const o=el('option',r.name,s);o.value=r.id}return s}
 function number(i,min=0){if(!i.value||!Number.isFinite(Number(i.value))||Number(i.value)<min)throw Error('Confira os valores informados');return Number(i.value)}
