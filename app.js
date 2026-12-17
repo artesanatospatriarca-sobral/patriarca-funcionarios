@@ -88,23 +88,28 @@ function simulatedProduction(employees,services){
      if(table==='services')return services;
      if(table==='production_sessions')return sessions;
    }
-   if(path!=='rpc/timer_action'||method!=='POST')throw Error('Operação indisponível na simulação.');
-   const now=new Date().toISOString();
-   if(args.p_action==='start'){
-     if(sessions.some(s=>s.employee_id===args.p_employee))throw Error('Já existe uma atividade simulada para essa pessoa.');
-     sessions.push({id:++counter,employee_id:args.p_employee,service_id:args.p_service,status:'running',production_intervals:[{started_at:now}]});
-     return;
-   }
-   const s=sessions.find(s=>s.id===args.p_session);
+   if(path!=='rpc/press_timer'||method!=='POST')throw Error('Operação indisponível na simulação.');
+   const now=new Date().toISOString(),action=args.p_action;
+   const s=action==='start'?{id:++counter,employee_id:args.p_employee,service_id:args.p_service,production_intervals:[]}:sessions.find(s=>s.id===args.p_session);
    if(!s)throw Error('Simulação encerrada.');
-   if(args.p_action==='finish'){sessions.splice(sessions.indexOf(s),1);message('Simulação finalizada. Nenhuma peça registrada.')}
-   else if(args.p_action==='pause'){s.production_intervals.at(-1).ended_at=now;s.status='paused'}
-   else if(args.p_action==='resume'){s.production_intervals.push({started_at:now});s.status='running'}
+   if(action==='finish'){sessions.splice(sessions.indexOf(s),1);message('Simulação finalizada. Nenhuma peça registrada.');return}
+   if(action==='pause'){s.production_intervals.at(-1).ended_at=now;s.status='paused';return}
+   const count=args.p_presses??s.press_count??1;
+   const others=sessions.filter(x=>x!==s&&x.employee_id===s.employee_id);
+   if(others.some(x=>x.service_id===s.service_id))throw Error('Serviço já aberto. Ajuste as prensas ou retome a atividade.');
+   const active=others.filter(x=>x.status==='running');
+   const press=id=>services.find(v=>v.id===id)?.uses_press;
+   if(active.length&&(!press(s.service_id)||active.some(x=>!press(x.service_id))))throw Error('Pause o outro serviço.');
+   if(count<1||count+active.reduce((n,x)=>n+x.press_count,0)>3)throw Error('Limite de três prensas simultâneas por funcionário.');
+   if(action==='presses')s.production_intervals.at(-1).ended_at=now;
+   s.status='running';s.press_count=count;
+   s.production_intervals.push({started_at:now,press_count:count});
+   if(action==='start')sessions.push(s);
  };
 }
 async function previewManager(){
  if(role!=='admin')throw Error('Acesso negado');
- const [people,services]=await Promise.all([api('employees?select=id,name&active=eq.true&order=name'),api('services?select=id,name&active=eq.true&order=name')]);
+ const [people,services]=await Promise.all([api('employees?select=id,name&active=eq.true&order=name'),api('services?select=id,name,uses_press&active=eq.true&order=name')]);
  const simulate=simulatedProduction(people,services);
  view='preview';timers=[];
  const area=$('content'),nav=$('nav');area.replaceChildren();nav.replaceChildren();
@@ -121,7 +126,62 @@ async function production(c,simulate=null){
    if(!simulate)return show('production');
    timers=[];c.replaceChildren();await production(c,simulate);
  };
- el('h2','Produção',c);const [emps,svcs,ss]=await Promise.all([source('employees?select=id,name,active&active=eq.true&order=name'),source('services?select=id,name,active&active=eq.true&order=name'),source('production_sessions?select=id,employee_id,service_id,status,production_intervals(started_at,ended_at)&status=in.(running,paused)&order=started_at')]);const a=el('article',null,c);const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);const start=button(a,'Iniciar atividade',async()=>{await source('rpc/timer_action','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value});await reload()});start.disabled=!emps.length||!svcs.length;button(c,'Atualizar atividades',reload);for(const s of ss){const box=el('article',null,c);el('h3',(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(svcs.find(x=>x.id===s.service_id)?.name||'Serviço inativo'),box);el('small',s.status==='running'?'Em produção':'Pausado',box);const clock=el('div','',box);clock.className='timer';timers.push({clock,intervals:s.production_intervals||[]});const act=async(action,qty)=>{await source('rpc/timer_action','POST',{p_action:action,p_session:s.id,...(qty===undefined?{}:{p_quantity:qty})});await reload()};button(box,s.status==='running'?'Pausar':'Retomar',()=>act(s.status==='running'?'pause':'resume'));const qty=field(box,'Quantidade produzida','number','','1');qty.inputMode='numeric';qty.min='0';button(box,'Finalizar',async()=>{const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');if(confirm((simulate?'Finalizar simulação com ':'Finalizar esta atividade com ')+q+' peças?'))await act('finish',q)})}tick()}
+ el('h2','Produção',c);
+ const [emps,svcs,ss]=await Promise.all([
+   source('employees?select=id,name,active&active=eq.true&order=name'),
+   source('services?select=id,name,active,uses_press&active=eq.true&order=name'),
+   source('production_sessions?select=id,employee_id,service_id,status,press_count,production_intervals(started_at,ended_at,press_count)&status=in.(running,paused)&order=started_at')
+ ]);
+ const a=el('article',null,c);
+ const emp=select(a,'Funcionário',emps),svc=select(a,'Serviço',svcs);
+ const choices=[1,2,3].map(n=>({id:String(n),name:n+' prensa'+(n===1?'':'s')}));
+ const count=select(a,'Prensas neste serviço',choices);count.value='1';
+ const press=()=>svcs.find(v=>v.id===svc.value)?.uses_press;
+ const update=()=>{count.parentElement.hidden=!press();count.value='1'};
+ svc.onchange=update;update();
+ const start=button(a,'Iniciar atividade',async()=>{
+   await source('rpc/press_timer','POST',{p_action:'start',p_employee:emp.value,p_service:svc.value,p_presses:press()?Number(count.value):1});
+   await reload();
+ });
+ start.disabled=!emps.length||!svcs.length;
+ button(c,'Atualizar atividades',reload);
+ for(const s of ss){
+   const box=el('article',null,c),service=svcs.find(x=>x.id===s.service_id);
+   const title=(emps.find(x=>x.id===s.employee_id)?.name||'Funcionário inativo')+' — '+(service?.name||'Serviço inativo');
+   el('h3',title,box);
+   const running=s.status==='running',n=Number(s.press_count);
+   el('small',running?'Em produção':'Pausado',box);
+   const clock=el('div','',box);clock.className='timer';
+   timers.push({clock,intervals:s.production_intervals||[]});
+   const act=async(action,extra={})=>{
+     await source('rpc/press_timer','POST',{p_action:action,p_session:s.id,...extra});await reload();
+   };
+   let resume;
+   if(service?.uses_press){
+     if(running){
+       el('strong',n===1?'1 prensa em operação':n+' prensas em operação',box);
+       const actions=el('div',null,box);
+       const adjust=delta=>async()=>{
+         const next=n+delta;
+         if(confirm(title+' · Passar de '+n+' para '+next+' prensa(s) a partir de agora? O cronômetro continua.'))await act('presses',{p_presses:next,p_expected:n});
+       };
+       if(n>1)button(actions,'Desligar 1 prensa',adjust(-1));
+       if(n<3)button(actions,'Adicionar 1 prensa',adjust(1));
+     }else{
+       resume=select(box,'Prensas ao retomar',choices);resume.value=String(n);
+     }
+     el('p','Informe a produção total de todas as prensas só ao encerrar o serviço.',box);
+   }
+   button(box,running?'Pausar':'Retomar',()=>act(running?'pause':'resume',resume?{p_presses:Number(resume.value)}:{}));
+   const qty=field(box,service?.uses_press?'Total produzido neste serviço':'Quantidade produzida','number','','1');
+   qty.inputMode='numeric';qty.min='0';
+   button(box,'Finalizar',async()=>{
+     const q=number(qty);if(!Number.isInteger(q))throw Error('Informe quantidade inteira');
+     if(confirm((simulate?'Finalizar simulação de ':'Finalizar ')+title+' com '+q+' peças no total?'))await act('finish',{p_quantity:q});
+   });
+ }
+ tick();
+}
 function tick(){for(const t of timers){let n=Math.max(0,Math.floor(t.intervals.reduce((sum,i)=>sum+Math.max(0,(i.ended_at?Date.parse(i.ended_at):Date.now())-Date.parse(i.started_at)),0)/1000));t.clock.textContent=[Math.floor(n/3600),Math.floor(n%3600/60),n%60].map(x=>String(x).padStart(2,'0')).join(':')}}setInterval(tick,1000);
 
 async function productivity(c){
@@ -142,7 +202,7 @@ async function productivity(c){
  const date=n=>new Date(n).toLocaleString('pt-BR',{timeZone:'America/Fortaleza'});
  async function load(){
   if(from.value&&to.value&&from.value>to.value)throw Error('Confira o período');
-  let q='production_sessions?select=id,employee_id,service_id,started_at,finished_at,quantity,production_results(target_per_hour,hourly_cost,bonus_positive,bonus_negative,effective_seconds,target_quantity,bonus_amount)&status=eq.finished&cancelled_at=is.null&order=finished_at.desc,id.desc';
+  let q='production_sessions?select=id,employee_id,service_id,started_at,finished_at,quantity,labor_seconds,production_results(machine_seconds,target_per_hour,hourly_cost,bonus_positive,bonus_negative,effective_seconds,target_quantity,bonus_amount)&status=eq.finished&cancelled_at=is.null&order=finished_at.desc,id.desc';
   if(emp.value)q+='&employee_id=eq.'+encodeURIComponent(emp.value);
   if(svc.value)q+='&service_id=eq.'+encodeURIComponent(svc.value);
   if(from.value)q+='&finished_at=gte.'+encodeURIComponent(from.value+'T00:00:00-03:00');
@@ -152,7 +212,7 @@ async function productivity(c){
   const groups=new Map(),byEmployee=new Map(),byService=new Map();
   const fresh=()=>({n:0,seconds:0,qty:0,target:0,eligibleQty:0,weighted:0,eligibleSeconds:0,services:new Set(),cost:0,pos:0,neg:0});
   const total=fresh();let missing=0;
-  function add(a,s,r){const h=Number(r.effective_seconds)/3600,t=Number(r.target_quantity),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=Number(r.effective_seconds);a.qty+=qty;a.target+=t;a.services.add(s.service_id);if(Number(r.target_per_hour)>0&&t>0){a.eligibleQty+=qty;a.weighted+=qty/t*Number(r.effective_seconds);a.eligibleSeconds+=Number(r.effective_seconds);}a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
+  function add(a,s,r){const h=Number(s.labor_seconds??r.effective_seconds)/3600,t=Number(r.target_quantity),qty=Number(s.quantity),bonus=Math.round(Number(r.bonus_amount)*100);a.n++;a.seconds+=h*3600;a.qty+=qty;a.target+=t;a.services.add(s.service_id);if(Number(r.target_per_hour)>0&&t>0){a.eligibleQty+=qty;a.weighted+=qty/t*Number(r.machine_seconds??r.effective_seconds);a.eligibleSeconds+=Number(r.machine_seconds??r.effective_seconds);}a.cost+=h*Number(r.hourly_cost);a.pos+=Math.max(0,bonus);a.neg+=Math.min(0,bonus)}
   function group(map,key,name,s,r){if(!map.has(key))map.set(key,{name,...fresh()});add(map.get(key),s,r)}
   for(const s of rows){const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;if(!r||[r.effective_seconds,r.bonus_amount,r.target_per_hour,r.hourly_cost,s.quantity].some(v=>v==null||!Number.isFinite(Number(v)))){missing++;continue}add(total,s,r);const en=emps.find(e=>e.id===s.employee_id)?.name||'Funcionário',sn=svcs.find(e=>e.id===s.service_id)?.name||'Serviço';group(byEmployee,s.employee_id,en,s,r);group(byService,s.service_id,sn,s,r);group(groups,s.employee_id+'|'+s.service_id,en+' — '+sn,s,r)}
   if(missing)el('p','Atenção: '+missing+' atividade(s) sem resultado válido, excluídas dos totais.',out);
@@ -172,7 +232,7 @@ async function productivity(c){
    el('p','Início: '+date(s.started_at)+' | Fim: '+date(s.finished_at),b);
    const r=Array.isArray(s.production_results)?s.production_results[0]:s.production_results;
    if(!r||r.effective_seconds==null||r.bonus_amount==null){el('p','Resultado indisponível; confira o registro.',b);continue}
-   const h=Number(r.effective_seconds)/3600,qty=Number(s.quantity),target=Number(r.target_quantity),cost=h*Number(r.hourly_cost),diff=qty-target;
+   const h=Number(s.labor_seconds??r.effective_seconds)/3600,qty=Number(s.quantity),target=Number(r.target_quantity),cost=h*Number(r.hourly_cost),diff=qty-target;
    const edit=el('details',null,b);el('summary','Corrigir ou cancelar atividade',edit);
    const newQty=field(edit,'Quantidade correta','number',String(s.quantity),'1');newQty.min='0';
    const reason=field(edit,'Justificativa');
@@ -181,7 +241,7 @@ async function productivity(c){
    const cancelBtn=button(edit,'Cancelar atividade',()=>adjust('cancel'));cancelBtn.style.background='#b42318';cancelBtn.style.color='#fff';
    const seconds=Math.floor(Number(r.effective_seconds));
    const duration=[Math.floor(seconds/3600),Math.floor(seconds%3600/60),seconds%60].map(x=>String(x).padStart(2,'0')).join(':');
-   for(const [label,value] of [['Tempo efetivo',duration],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
+   for(const [label,value] of [['Tempo efetivo',duration],['Mão de obra rateada',fmt(h,4)+' h'],['Horas para a meta',fmt((r.machine_seconds??r.effective_seconds)/3600,4)+' h'],['Meta por hora',fmt(r.target_per_hour)],['Meta proporcional',fmt(target,0)],['Produzido',fmt(qty,0)],['Diferença de peças',fmt(diff,0)],['Produtividade',target>0?fmt(qty/target*100)+'%':'—'],['Custo por hora',money(r.hourly_cost,4)],['Custo da atividade',money(cost)],['Custo por peça (antes do bônus)',qty>0?money(cost/qty,4):'—'],['Bônus por peça excedente',money(r.bonus_positive,4)],['Compensação por peça faltante',money(r.bonus_negative,4)],['Saldo de bonificação',money(r.bonus_amount)]]){const p=el('p',null,b);el('strong',label+': ',p);p.append(value)}
   }
  }
  mode.onchange=()=>run(load);button(a,'Consultar resultados',load);await load();
@@ -385,15 +445,15 @@ async function employees(c){
 async function services(c){
  el('h2','Serviços e metas',c);
  const [rows,costs]=await Promise.all([
-   allPages('services?select=id,name,active,service_rates(target_per_hour,bonus_positive,bonus_negative)&order=name,id&service_rates.effective_at=lte.'+encodeURIComponent(new Date().toISOString())+'&service_rates.order=effective_at.desc,id.desc&service_rates.limit=1'),
+   allPages('services?select=id,name,active,uses_press,service_rates(target_per_hour,bonus_positive,bonus_negative)&order=name,id&service_rates.effective_at=lte.'+encodeURIComponent(new Date().toISOString())+'&service_rates.order=effective_at.desc,id.desc&service_rates.limit=1'),
    api('cost_settings?select=hourly_cost')
  ]);
  const hourly=Number(costs[0]?.hourly_cost||0);
  directory(c,rows,'serviço',r=>r.service_rates?.length?Number(r.service_rates[0].target_per_hour).toLocaleString('pt-BR')+' peças/h':'Sem meta',a=>{
-   const name=field(a,'Novo serviço');
+   const name=field(a,'Novo serviço'),type=select(a,'Tipo de serviço',[{id:'manual',name:'Normal'},{id:'press',name:'Prensa · meta por prensa'}]);
    localAction(a,'Cadastrar serviço',async()=>{
      if(!name.value.trim())throw Error('Informe o nome');
-     await api('services','POST',{name:name.value.trim()});
+     await api('services','POST',{name:name.value.trim(),uses_press:type.value==='press'});
      await saved('Serviço cadastrado. Selecione o nome para definir a meta.');
    });
  },(b,r)=>{
@@ -403,8 +463,14 @@ async function services(c){
      const name=newName.value.trim();if(!name)throw Error('Informe o nome');
      await api('services?id=eq.'+encodeURIComponent(r.id),'PATCH',{name});await saved('Nome atualizado.');
    });
+   const mode=select(b,'Tipo de serviço',[{id:'manual',name:'Normal'},{id:'press',name:'Prensa · meta por prensa'}]);
+   mode.value=r.uses_press?'press':'manual';
+   const change=localAction(b,'Salvar tipo de serviço',async()=>{
+     await api('services?id=eq.'+r.id,'PATCH',{uses_press:mode.value==='press'});await saved('Tipo de serviço atualizado.');
+   });
+   change.disabled=true;mode.onchange=()=>{change.disabled=(mode.value==='press')===!!r.uses_press};
    const rate=r.service_rates?.[0],grid=el('div',null,b);grid.className='fields';
-   const target=field(grid,'Meta por hora','number',rate?.target_per_hour??'','0.0001'),pos=field(grid,'Bônus por peça excedente (R$)','number',rate?.bonus_positive??'','0.0001'),neg=field(grid,'Compensação por peça faltante (R$)','number',rate?.bonus_negative??'','0.0001');const info=el('p',null,b);function calc(){const t=Number(target.value),n=Number(neg.value);const standard=t>0?hourly/t:0;info.textContent=t>0&&hourly>0?'Custo padrão por peça: R$ '+standard.toFixed(4).replace('.',',')+' | Compensação mínima em centavos: R$ '+(Math.ceil(standard*100)/100).toFixed(2).replace('.',',')+(n<standard?' — compensação abaixo do custo padrão':''):'Informe a meta e configure o custo da hora.';info.style.color=n<standard?'#dc4545':'inherit'}target.oninput=neg.oninput=calc;calc();localAction(b,'Salvar nova meta',async()=>{const t=number(target,0.0001),n=number(neg);if(!(hourly>0))throw Error('Configure o custo da hora antes de salvar');if(n*t+1e-9<hourly)throw Error('A compensação por peça faltante deve ser no mínimo igual ao custo padrão por peça.');await api('service_rates','POST',{service_id:r.id,target_per_hour:t,bonus_positive:number(pos),bonus_negative:n});await saved('Nova meta registrada.')});
+   const target=field(grid,r.uses_press?'Meta por hora por prensa':'Meta por hora','number',rate?.target_per_hour??'','0.0001'),pos=field(grid,'Bônus por peça excedente (R$)','number',rate?.bonus_positive??'','0.0001'),neg=field(grid,'Compensação por peça faltante (R$)','number',rate?.bonus_negative??'','0.0001');const info=el('p',null,b);function calc(){const t=Number(target.value),n=Number(neg.value);const standard=t>0?hourly/t:0;info.textContent=t>0&&hourly>0?'Custo padrão por peça: R$ '+standard.toFixed(4).replace('.',',')+' | Compensação mínima em centavos: R$ '+(Math.ceil(standard*100)/100).toFixed(2).replace('.',',')+(n<standard?' — compensação abaixo do custo padrão':''):'Informe a meta e configure o custo da hora.';info.style.color=n<standard?'#dc4545':'inherit'}target.oninput=neg.oninput=calc;calc();localAction(b,'Salvar nova meta',async()=>{const t=number(target,0.0001),n=number(neg);if(!(hourly>0))throw Error('Configure o custo da hora antes de salvar');if(n*t+1e-9<hourly)throw Error('A compensação por peça faltante deve ser no mínimo igual ao custo padrão por peça.');await api('service_rates','POST',{service_id:r.id,target_per_hour:t,bonus_positive:number(pos),bonus_negative:n});await saved('Nova meta registrada.')});
  });
 }
 const eventNames={vacation:'Férias',absence:'Ausência',medical_certificate:'Atestado',spontaneous_bonus:'Bonificação espontânea'};
@@ -623,17 +689,18 @@ async function economic(c){
    }
    if(closing[0]?.status==='paid')for(const b of balances)group(b.employee_id).paid=Number(b.payable)+Number(b.spontaneous);
    for(const e of early)group(e.employee_id).paid=Number(e.payable);
-   const q='production_sessions?select=id,employee_id,quantity,production_results(effective_seconds,hourly_cost,target_per_hour)'+employeeFilter+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+first+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
+   const q='production_sessions?select=id,employee_id,quantity,labor_seconds,production_results(machine_seconds,effective_seconds,hourly_cost,target_per_hour)'+employeeFilter+'&status=eq.finished&cancelled_at=is.null&finished_at=gte.'+first+'T00:00:00-03:00&finished_at=lt.'+end.toISOString().slice(0,10)+'T00:00:00-03:00&order=id&limit=100';
 
    for(let offset=0;;offset+=100){
      const rows=await api(q+'&offset='+offset);
      for(const row of rows){
        const r=Array.isArray(row.production_results)?row.production_results[0]:row.production_results;
        if(!r||!(r.target_per_hour>0)||!(r.effective_seconds>0)||r.hourly_cost==null||row.quantity==null)throw Error('Confira a meta, o tempo e o custo das atividades antes de calcular.');
-       const h=r.effective_seconds/3600;
+       const h=Number(row.labor_seconds??r.effective_seconds)/3600;
        const g=group(row.employee_id);
        g.hours+=h;
-       g.standard+=h*r.hourly_cost;
+       g.hourlyBase=(g.hourlyBase||0)+h*r.hourly_cost;
+       g.standard+=(r.machine_seconds??r.effective_seconds)/3600*r.hourly_cost;
        g.value+=row.quantity/r.target_per_hour*r.hourly_cost;
      }
      if(rows.length<100)break;
@@ -702,12 +769,12 @@ async function economic(c){
    for(const [key,val] of [
      ['Produtividade alcançada',pct(value)],
      ['Horas de produção',fmt(hours)+' h'],
-     ['Custo padrão por hora',hours?cash(standard/hours):'—'],
+     ['Custo padrão por hora',hours?cash(group(id).hourlyBase/hours):'—'],
      ['Custo individual por hora',cash(rate)],
      ['Valor equivalente da produção',cash(value)],
      ['Custo das horas trabalhadas',cash(labor)],
      ['Bonificações pagas',full?cash(paid):'Fora do cálculo parcial']
    ]){const p=el('p',null,card);el('strong',key+': ',p);p.append(val)}
-   el('small','Só entram as horas registradas na produção. O custo individual por hora usa a referência de 168 horas mensais.',card);
+   el('small','O tempo simultâneo é dividido entre os serviços conforme o número de prensas. O custo individual por hora usa a referência de 168 horas mensais.',card);
  });
 }
